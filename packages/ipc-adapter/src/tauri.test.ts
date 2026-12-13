@@ -229,3 +229,13 @@ describe('TauriIPCAdapter sync', () => {
     }
   })
 })
+
+// #79 AC2/AC6: About gets the version from the Tauri shell's app_info command.
+describe('TauriIPCAdapter.getAppInfo', () => {
+  it('returns the version and platform the shell reports', async () => {
+    const { commands } = await import('./generated/tauri-bindings')
+    const { TauriIPCAdapter } = await import('./tauri')
+    vi.mocked(commands.appInfo).mockResolvedValue({ version: '1.0.0', platform: 'windows' })
+    await expect(new TauriIPCAdapter().getAppInfo()).resolves.toEqual({ version: '1.0.0', platform: 'windows' })
+  })
+})

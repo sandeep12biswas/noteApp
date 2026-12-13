@@ -4,6 +4,8 @@ import { commands, type AiStreamEvent, type JsonValue, type SegmentInput } from 
 import { printHtml } from './printHtml'
 import { pushIterator } from './pushIterator'
 import type {
+  AppInfo,
+  AppPlatform,
   ExportResult,
   MarkdownExportRequest,
   PdfExportRequest,
@@ -208,6 +210,11 @@ export class TauriIPCAdapter implements IPCAdapter {
 
   async revealInFolder(path: string): Promise<void> {
     unwrap(await commands.revealInFolder(path))
+  }
+
+  async getAppInfo(): Promise<AppInfo> {
+    const info = await commands.appInfo()
+    return { version: info.version, platform: info.platform as AppPlatform }
   }
 
   async signInSync(target: SyncCloudTarget): Promise<SyncStatus> {

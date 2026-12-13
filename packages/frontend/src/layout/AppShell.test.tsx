@@ -24,11 +24,9 @@ describe('AppShell', () => {
     expect(screen.getByTestId('plugins-tab')).toBeInTheDocument()
   })
 
-  it('renders all four ribbon tabs with Home active by default', () => {
+  it('renders the five ribbon tabs, Help last (#79), with Home active by default', () => {
     render(<AppShell />)
-    for (const tab of ['Home', 'Insert', 'Draw', 'View']) {
-      expect(screen.getByRole('tab', { name: tab })).toBeInTheDocument()
-    }
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', 'Insert', 'Draw', 'View', 'Help'])
     expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
   })
 

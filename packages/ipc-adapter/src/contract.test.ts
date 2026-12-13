@@ -239,4 +239,10 @@ describe.each(adapters)('$name (IPCAdapter contract)', ({ create }) => {
     const adapter = create()
     await expect(adapter.pluginStorageList('com.example.plugin')).rejects.toThrow()
   })
+
+  // #79: outside a real shell there is no version to report, so About can show "Version unknown".
+  it('getAppInfo rejects', async () => {
+    const adapter = create()
+    await expect(adapter.getAppInfo()).rejects.toThrow()
+  })
 })

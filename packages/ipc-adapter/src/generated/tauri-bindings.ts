@@ -156,6 +156,13 @@ async revealInFolder(path: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * The version is Tauri's `package_info()` — tauri.conf.json's `version`,
+ * stamped from the root VERSION file at build time.
+ */
+async appInfo() : Promise<AppInfoDto> {
+    return await TAURI_INVOKE("app_info");
+},
 async setPageMode(pageId: string, mode: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_page_mode", { pageId, mode }) };
@@ -472,6 +479,14 @@ export type AiProviderDto = { id: string; kind: string; name: string; baseUrl: s
  * One event of an `ai_complete` stream.
  */
 export type AiStreamEvent = { type: "text"; text: string } | { type: "done" } | { type: "error"; message: string }
+/**
+ * Help ▸ About FlowNote (#79): the running app's version and OS.
+ */
+export type AppInfoDto = { version: string; 
+/**
+ * `linux`, `windows` or `macos`.
+ */
+platform: string }
 export type AttachmentDto = { id: string; fileName: string; mimeType: string; size: number }
 /**
  * `AttachmentDto` plus the file's absolute on-disk path (`getAttachment`).

@@ -21,6 +21,7 @@ import { useFontStore } from '../store/fontStore'
 import { useEffectiveBackground } from '../store/editorBackgroundStore'
 import { useThemeStore } from '../store/themeStore'
 import { MAX_ZOOM, MIN_ZOOM, RIBBON_TABS, type RibbonTab, useUIStore } from '../store/uiStore'
+import { AboutDialog } from './AboutDialog'
 import { AiSettingsDialog } from './AiSettingsDialog'
 import { ColorPickerMenu } from './ColorPickerMenu'
 import { TableRibbonGroup } from './TableRibbonGroup'
@@ -527,6 +528,25 @@ function ViewToolsPanel() {
   )
 }
 
+// Help (#79): FlowNote has no menu bar, so the ribbon's last tab is its Help
+// menu. About FlowNote shows the running version.
+function HelpToolsPanel() {
+  const [aboutOpen, setAboutOpen] = useState(false)
+  function closeAbout() {
+    setAboutOpen(false)
+    // Back to where the user was: the Help tab.
+    document.getElementById('ribbon-tab-Help')?.focus()
+  }
+  return (
+    <div className="flex items-center gap-1">
+      <RibbonButton label="About FlowNote" onClick={() => setAboutOpen(true)}>
+        About FlowNote
+      </RibbonButton>
+      {aboutOpen && <AboutDialog onClose={closeAbout} />}
+    </div>
+  )
+}
+
 function ZoomControls() {
   const zoom = useUIStore((s) => s.zoom)
   const zoomIn = useUIStore((s) => s.zoomIn)
@@ -687,6 +707,7 @@ export function RibbonRoot() {
         {RIBBON_TABS.map((tab) => (
           <button
             key={tab}
+            id={`ribbon-tab-${tab}`}
             type="button"
             role="tab"
             aria-selected={tab === activeTab}
@@ -716,6 +737,8 @@ export function RibbonRoot() {
           <HomeToolsPanel />
         ) : activeTab === 'View' ? (
           <ViewToolsPanel />
+        ) : activeTab === 'Help' ? (
+          <HelpToolsPanel />
         ) : activeTab === 'Insert' ? (
           <div className="flex items-center gap-2">
             <TableRibbonGroup />

@@ -491,6 +491,37 @@ pub fn reveal_in_folder(path: String) -> Result<(), String> {
     open::that_detached(folder).map_err(|e| format!("could not open {}: {e}", folder.display()))
 }
 
+/// Help ▸ About FlowNote (#79): the running app's version and OS.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfoDto {
+    pub version: String,
+    /// `linux`, `windows` or `macos`.
+    pub platform: String,
+}
+
+/// The About dialog's platform name for a Rust `std::env::consts::OS` value;
+/// any other Unix is reported as Linux, matching the Electron shell.
+fn app_platform(os: &str) -> &'static str {
+    match os {
+        "windows" => "windows",
+        "macos" => "macos",
+        _ => "linux",
+    }
+}
+
+fn app_info_from(version: &str, os: &str) -> AppInfoDto {
+    AppInfoDto { version: version.to_string(), platform: app_platform(os).to_string() }
+}
+
+/// The version is Tauri's `package_info()` — tauri.conf.json's `version`,
+/// stamped from the root VERSION file at build time.
+#[tauri::command]
+#[specta::specta]
+pub fn app_info(app: tauri::AppHandle) -> AppInfoDto {
+    app_info_from(&app.package_info().version.to_string(), std::env::consts::OS)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn set_page_mode(state: State<AppState>, page_id: String, mode: String) -> Result<(), String> {
@@ -789,6 +820,17 @@ pub fn plugin_storage_list(state: State<AppState>, plugin_id: String) -> Result<
 
 #[cfg(test)]
 mod tests {
+    // #79 AC2: About reports the shell's version and a platform the frontend knows.
+    #[test]
+    fn app_info_reports_the_version_and_a_known_platform() {
+        let info = super::app_info_from("1.0.0", "windows");
+        assert_eq!(info.version, "1.0.0");
+        assert_eq!(info.platform, "windows");
+        assert_eq!(super::app_info_from("2.3.4", "macos").platform, "macos");
+        assert_eq!(super::app_info_from("2.3.4", "linux").platform, "linux");
+        assert_eq!(super::app_info_from("2.3.4", "freebsd").platform, "linux");
+    }
+
     use super::*;
     use flownote_core::db;
 
