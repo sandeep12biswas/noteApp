@@ -743,7 +743,7 @@ impl Shared {
                 return Err(e);
             }
         };
-        let options = SyncOptions { allow_mass_delete, device_name: settings.device_name, announce, compact: Some(self.compact.clone()) };
+        let options = SyncOptions { allow_mass_delete, device_name: settings.device_name, announce, compact: Some(self.compact.clone()), gc_blobs: None };
         let result = sync_once(&conn, target.as_ref(), &key, &options).map(Some);
         if let Err(e) = &result
             && e.contains(SIGN_IN_AGAIN)
