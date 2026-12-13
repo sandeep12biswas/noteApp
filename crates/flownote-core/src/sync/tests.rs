@@ -1119,3 +1119,121 @@ fn a_reference_known_only_from_a_page_document_protects_the_blob() {
     assert_eq!(a.sync_with(&cloud, gc(0, 0)).blobs_deleted, 0);
     assert!(blob_in_cloud(&cloud, &sha));
 }
+
+// ---- Cloud attachment cleanup: across devices (#56) ----
+
+fn attachment_bytes(conn: &Connection, id: &str) -> Option<Vec<u8>> {
+    let a = store::get_attachment(conn, id).unwrap()?;
+    std::fs::read(a["path"].as_str().unwrap()).ok()
+}
+
+/// A and B in step, with `att1` (bytes `photo`) on A's segment s1.
+fn two_devices_with_an_attachment(cloud: &dyn SyncTarget, photo: &[u8]) -> (Device, Device, String) {
+    let (mut a, mut b) = (Device::new("a"), Device::new("b"));
+    notebook(&a.conn);
+    let sha = attach(&a.conn, "att1", photo);
+    a.connect(cloud);
+    b.connect(cloud);
+    settle(&[&a, &b], cloud);
+    assert_eq!(attachment_bytes(&b.conn, "att1").as_deref(), Some(photo));
+    (a, b, sha)
+}
+
+// #56 AC1: deleted on A; once B has pulled the delete, B's cleanup keeps the
+// blob through the grace period and removes it after.
+#[test]
+fn a_deleted_attachments_blob_goes_after_the_grace_period_not_before() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"photo");
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    a.sync(&cloud);
+    assert_eq!(b.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 0);
+    assert!(store::get_attachment(&b.conn, "att1").unwrap().is_none(), "B pulled the delete");
+    assert!(blob_in_cloud(&cloud, &sha), "inside the grace period");
+
+    age_orphans(&b.conn, 30 * DAY);
+    assert_eq!(b.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 1);
+    assert!(!blob_in_cloud(&cloud, &sha));
+    // A, which never ran the cleanup, is unaffected: nothing to re-upload.
+    assert_eq!(a.sync(&cloud).blobs_uploaded, 0);
+}
+
+// #56 AC2: two attachments with the same contents share one blob; deleting
+// one keeps it.
+#[test]
+fn a_blob_shared_by_two_attachments_stays_while_one_remains() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"same bytes");
+    attach(&a.conn, "att2", b"same bytes");
+    settle(&[&a, &b], &cloud);
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    settle(&[&a, &b], &cloud);
+    for d in [&a, &b] {
+        assert_eq!(d.sync_with(&cloud, gc(0, 0)).blobs_deleted, 0);
+        assert!(orphans(&d.conn).is_empty());
+    }
+    assert!(blob_in_cloud(&cloud, &sha));
+    assert_eq!(attachment_bytes(&b.conn, "att2").as_deref(), Some(&b"same bytes"[..]));
+}
+
+// #56 AC3: a local attachment not pushed yet protects its blob, even if the
+// documents say every attachment using it was deleted.
+#[test]
+fn an_unpushed_local_attachment_keeps_its_blob() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"photo");
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    settle(&[&a, &b], &cloud);
+    // B attaches the same file again; its cycle hasn't pushed it yet.
+    attach(&b.conn, "att9", b"photo");
+    let mut report = SyncReport::default();
+    gc_blobs(&b.conn, &cloud, &BlobGcRules { grace_ms: 0, every_ms: 0 }, &mut report).unwrap();
+    assert_eq!(report.blobs_deleted, 0);
+    assert!(blob_in_cloud(&cloud, &sha));
+    assert!(orphans(&b.conn).is_empty());
+}
+
+// #56 AC4: deleted on A while B edited it: the edit wins, the attachment
+// comes back, and the cleanup forgets the blob (its timer starts over).
+#[test]
+fn an_attachment_restored_within_the_grace_period_keeps_its_blob_and_resets_the_timer() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"photo");
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    assert_eq!(orphans(&a.conn), std::slice::from_ref(&sha), "A noted the blob");
+    age_orphans(&a.conn, 20 * DAY);
+
+    b.conn.execute("UPDATE attachments SET file_name = 'renamed.png' WHERE id = 'att1'", []).unwrap();
+    b.sync(&cloud);
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    assert!(store::get_attachment(&a.conn, "att1").unwrap().is_some(), "the edit beat the delete");
+    assert!(orphans(&a.conn).is_empty(), "referenced again: the 20 days are forgotten");
+    assert!(blob_in_cloud(&cloud, &sha));
+    settle(&[&a, &b], &cloud);
+    assert_eq!(attachment_bytes(&a.conn, "att1").as_deref(), Some(&b"photo"[..]), "A has the file again");
+}
+
+// #56 AC5: the blob was already deleted when a device that still has the
+// file brings the attachment back: it uploads the file again and the other
+// device downloads it.
+#[test]
+fn a_device_that_still_has_the_file_restores_a_deleted_blob() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"photo");
+    // B goes quiet with the attachment. A deletes it and, 30 days on, its blob.
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    age_orphans(&a.conn, 30 * DAY);
+    assert_eq!(a.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 1);
+    assert!(!blob_in_cloud(&cloud, &sha));
+
+    // B edited the attachment while offline; its edit beats A's delete.
+    b.conn.execute("UPDATE attachments SET file_name = 'kept.png' WHERE id = 'att1'", []).unwrap();
+    let report = b.sync(&cloud);
+    assert_eq!(report.blobs_uploaded, 1, "B still had the file and put it back");
+    assert!(blob_in_cloud(&cloud, &sha));
+    settle(&[&a, &b], &cloud);
+    assert_eq!(attachment_bytes(&a.conn, "att1").as_deref(), Some(&b"photo"[..]));
+    assert_eq!(dump(&a.conn), dump(&b.conn));
+}
