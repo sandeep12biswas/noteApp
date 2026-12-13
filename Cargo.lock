@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "flownote-core"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "automerge",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "flownote-electron"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "flownote-core",
@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "flownote-tauri"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "flownote-core",
  "open",
@@ -3942,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "src-tauri"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "flownote-core",
  "flownote-tauri",
