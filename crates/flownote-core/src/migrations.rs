@@ -67,6 +67,7 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration { version: 12, name: "sync_compaction", sql: include_str!("../migrations/V12__sync_compaction.sql") },
     Migration { version: 13, name: "table_templates", sql: include_str!("../migrations/V13__table_templates.sql") },
+    Migration { version: 14, name: "sync_templates", sql: include_str!("../migrations/V14__sync_templates.sql") },
 ];
 
 /// Applies every migration in `MIGRATIONS` newer than the connection's
@@ -141,7 +142,7 @@ mod tests {
         let applied: i64 = conn
             .query_row("SELECT MAX(version) FROM _migrations", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(applied, 13);
+        assert_eq!(applied, 14);
     }
 
     #[test]
@@ -156,5 +157,69 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM _migrations", [], |row| row.get(0))
             .unwrap();
         assert_eq!(applied_count, MIGRATIONS.len() as i64);
+    }
+
+    /// The `sync_outbox` doc ids queued, in order.
+    fn queued(conn: &Connection) -> Vec<String> {
+        conn.prepare("SELECT doc_id FROM sync_outbox ORDER BY doc_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// Migrates a fresh database up to (and including) `version`.
+    fn migrate_to(conn: &mut Connection, version: i64) {
+        conn.execute_batch("CREATE TABLE _migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL DEFAULT (unixepoch()))").unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version <= version) {
+            conn.execute_batch(m.sql).unwrap();
+            conn.execute("INSERT INTO _migrations (version, name) VALUES (?1, ?2)", (m.version, m.name)).unwrap();
+        }
+    }
+
+    // #47 AC1: every insert, update (including a rename) and delete on
+    // table_templates queues the 'templates' document, once.
+    #[test]
+    fn table_template_writes_queue_the_templates_document() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run(&mut conn).unwrap();
+        assert!(queued(&conn).is_empty(), "a fresh database without templates queues nothing");
+
+        for sql in [
+            "INSERT INTO table_templates (name, table_json) VALUES ('Budget', '{}')",
+            "UPDATE table_templates SET table_json = '{\"x\":1}' WHERE name = 'budget'",
+            "UPDATE table_templates SET name = 'Costs' WHERE name = 'Budget'",
+            "DELETE FROM table_templates WHERE name = 'Costs'",
+        ] {
+            conn.execute("DELETE FROM sync_outbox", []).unwrap();
+            conn.execute(sql, []).unwrap();
+            assert_eq!(queued(&conn), vec!["templates"], "after `{sql}`");
+        }
+
+        // Already queued: a second write doesn't fail or duplicate it.
+        conn.execute("INSERT INTO table_templates (name, table_json) VALUES ('A', '{}')", []).unwrap();
+        conn.execute("INSERT INTO table_templates (name, table_json) VALUES ('B', '{}')", []).unwrap();
+        assert_eq!(queued(&conn), vec!["templates"]);
+    }
+
+    // #47 AC2: a device that already had templates before V14 queues them once.
+    #[test]
+    fn upgrading_with_existing_templates_queues_them_once() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_to(&mut conn, 13);
+        conn.execute("INSERT INTO table_templates (name, table_json) VALUES ('Budget', '{}')", []).unwrap();
+        assert!(queued(&conn).is_empty(), "V13 has no trigger");
+        run(&mut conn).unwrap();
+        assert_eq!(queued(&conn), vec!["templates"]);
+    }
+
+    // #47 AC2: …and one without templates doesn't.
+    #[test]
+    fn upgrading_without_templates_queues_nothing() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_to(&mut conn, 13);
+        run(&mut conn).unwrap();
+        assert!(queued(&conn).is_empty());
     }
 }
