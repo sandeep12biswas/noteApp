@@ -1,8 +1,12 @@
 import { Channel } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { commands, type AiStreamEvent, type JsonValue, type SegmentInput } from './generated/tauri-bindings'
+import { printHtml } from './printHtml'
 import { pushIterator } from './pushIterator'
 import type {
+  ExportResult,
+  MarkdownExportRequest,
+  PdfExportRequest,
   AiProvider,
   AiProviderInput,
   Attachment,
@@ -186,6 +190,24 @@ export class TauriIPCAdapter implements IPCAdapter {
   /** No dialog plugin in the Tauri shell yet; the UI then asks for a typed path. */
   async pickFolder(): Promise<string | null> {
     throw new Error('TauriIPCAdapter.pickFolder not available')
+  }
+
+  async exportMarkdown(request: MarkdownExportRequest): Promise<ExportResult> {
+    const files = request.files.map((f) => ({ name: f.name, attachmentId: f.attachmentId ?? null, dataBase64: f.dataBase64 ?? null }))
+    const path = unwrap(
+      await commands.exportMarkdown(request.suggestedName, request.defaultDir ?? null, request.markdown, request.filesDir, files),
+    )
+    return path === null ? null : { path }
+  }
+
+  /** WebView2 offers no silent print-to-PDF here, so this opens the print dialog, where the user picks "Save as PDF". */
+  async exportPdf(request: PdfExportRequest): Promise<ExportResult> {
+    await printHtml(request.html)
+    return { printDialog: true }
+  }
+
+  async revealInFolder(path: string): Promise<void> {
+    unwrap(await commands.revealInFolder(path))
   }
 
   async signInSync(target: SyncCloudTarget): Promise<SyncStatus> {

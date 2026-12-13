@@ -3,6 +3,9 @@ import { ipcLink } from 'electron-trpc/renderer'
 import { pushIterator } from './pushIterator'
 import type { ButtonLayout, ButtonTheme } from './windowChrome'
 import type {
+  ExportResult,
+  MarkdownExportRequest,
+  PdfExportRequest,
   AiProvider,
   AiProviderInput,
   Attachment,
@@ -73,6 +76,9 @@ interface ElectronRouter {
   syncConfigure: { mutate: (input: SyncConfigInput) => Promise<SyncStatus> }
   syncConnect: { mutate: (passphrase: string) => Promise<SyncStatus> }
   pickFolder: { mutate: () => Promise<string | null> }
+  exportMarkdown: { mutate: (request: MarkdownExportRequest) => Promise<ExportResult> }
+  exportPdf: { mutate: (request: PdfExportRequest) => Promise<ExportResult> }
+  revealInFolder: { mutate: (path: string) => Promise<void> }
   syncSignIn: { mutate: (target: SyncCloudTarget) => Promise<SyncStatus> }
   syncCancelSignIn: { mutate: () => Promise<SyncStatus> }
   syncNow: { mutate: () => Promise<SyncStatus> }
@@ -248,6 +254,18 @@ export class ElectronIPCAdapter implements IPCAdapter {
 
   async pickFolder(): Promise<string | null> {
     return getClient().pickFolder.mutate()
+  }
+
+  async exportMarkdown(request: MarkdownExportRequest): Promise<ExportResult> {
+    return getClient().exportMarkdown.mutate(request)
+  }
+
+  async exportPdf(request: PdfExportRequest): Promise<ExportResult> {
+    return getClient().exportPdf.mutate(request)
+  }
+
+  async revealInFolder(path: string): Promise<void> {
+    await getClient().revealInFolder.mutate(path)
   }
 
   async signInSync(target: SyncCloudTarget): Promise<SyncStatus> {

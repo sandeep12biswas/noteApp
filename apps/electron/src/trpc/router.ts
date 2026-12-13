@@ -8,9 +8,10 @@
 // wiring a new IPCAdapter method through end-to-end is just: implement it
 // in protocol.rs, then flip its ElectronIPCAdapter method from a stub throw
 // to a real trpc call.
+import { join } from 'node:path'
 import { initTRPC } from '@trpc/server'
 import { observable } from '@trpc/server/observable'
-import type { ButtonLayout, ButtonTheme, Folder, Segment } from '@flownote/ipc-adapter'
+import type { ButtonLayout, ButtonTheme, ExportResult, Folder, MarkdownExportRequest, PdfExportRequest, Segment } from '@flownote/ipc-adapter'
 import type { SidecarSupervisor } from '../sidecarSupervisor'
 
 export interface Context {
@@ -19,6 +20,12 @@ export interface Context {
   openPath: (path: string) => Promise<string>
   /** The native "choose a folder" dialog (main.ts); `null` if cancelled. */
   pickFolder: () => Promise<string | null>
+  /** The native Save dialog (main.ts); the chosen path, or `null` if cancelled. */
+  saveDialog: (options: { defaultPath: string; filterName: string; extension: string }) => Promise<string | null>
+  /** Renders a self-contained HTML document in a hidden window and writes it to `path` as a PDF (main.ts). */
+  printHtmlToPdf: (html: string, path: string) => Promise<void>
+  /** `shell.showItemInFolder` (main.ts). */
+  revealInFolder: (path: string) => void
   /** The calling window, for the frameless title bar (packages/frontend/src/layout/TitleBar.tsx). */
   window: {
     /** True when the native frame is hidden and the renderer must draw the buttons. */
@@ -37,6 +44,25 @@ export interface Context {
 }
 
 const t = initTRPC.context<Context>().create()
+
+/** The Save dialog's starting path: the last export folder, if any, joined with the suggested name. */
+function defaultSavePath(request: { suggestedName: string; defaultDir?: string | null }): string {
+  return request.defaultDir ? join(request.defaultDir, request.suggestedName) : request.suggestedName
+}
+
+/** Linux file dialogs don't add the extension of the chosen filter, so add it when the name has none of its own. */
+export function withExtension(path: string, extension: string): string {
+  return path.toLowerCase().endsWith(`.${extension}`) ? path : `${path}.${extension}`
+}
+
+function exportRequest<T extends { suggestedName: string }>(input: unknown, required: string[]): T {
+  if (typeof input !== 'object' || input === null) throw new Error('export expects an object')
+  const record = input as Record<string, unknown>
+  for (const key of ['suggestedName', ...required]) {
+    if (typeof record[key] !== 'string') throw new Error(`export expects a string \`${key}\``)
+  }
+  return input as T
+}
 
 export const appRouter = t.router({
   ping: t.procedure.query(({ ctx }) => ctx.sidecar.request('ping')),
@@ -283,6 +309,38 @@ export const appRouter = t.router({
     .mutation(({ ctx, input }) => ctx.sidecar.request('set_default_ai_provider', { id: input })),
 
   pickFolder: t.procedure.mutation(({ ctx }) => ctx.pickFolder()),
+
+  // ---- Page export (issue #34) ----
+  exportMarkdown: t.procedure
+    .input((input: unknown) => {
+      const request = exportRequest<MarkdownExportRequest>(input, ['markdown', 'filesDir'])
+      if (!Array.isArray(request.files)) throw new Error('exportMarkdown expects a `files` array')
+      return request
+    })
+    .mutation(async ({ ctx, input }): Promise<ExportResult> => {
+      const chosen = await ctx.saveDialog({ defaultPath: defaultSavePath(input), filterName: 'Markdown', extension: 'md' })
+      if (!chosen) return null
+      const path = withExtension(chosen, 'md')
+      await ctx.sidecar.request('export_markdown', { path, markdown: input.markdown, filesDir: input.filesDir, files: input.files })
+      return { path }
+    }),
+
+  exportPdf: t.procedure
+    .input((input: unknown) => exportRequest<PdfExportRequest>(input, ['html']))
+    .mutation(async ({ ctx, input }): Promise<ExportResult> => {
+      const chosen = await ctx.saveDialog({ defaultPath: defaultSavePath(input), filterName: 'PDF', extension: 'pdf' })
+      if (!chosen) return null
+      const path = withExtension(chosen, 'pdf')
+      await ctx.printHtmlToPdf(input.html, path)
+      return { path }
+    }),
+
+  revealInFolder: t.procedure
+    .input((path: unknown): string => {
+      if (typeof path !== 'string') throw new Error('revealInFolder expects a string path')
+      return path
+    })
+    .mutation(({ ctx, input }) => ctx.revealInFolder(input)),
 
   // ---- Sync (flownote_core::sync::service, step S5) ----
   syncStatus: t.procedure.query(({ ctx }) => ctx.sidecar.request('sync_status')),

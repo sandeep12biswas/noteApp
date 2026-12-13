@@ -200,6 +200,41 @@ export interface AiProviderInput {
   apiKey?: string | null
 }
 
+// ---- Page export (issue #34) ----
+
+/** A file to write into an export's `filesDir`: an attachment copied by id, or bytes given inline (the drawing). */
+export interface ExportFile {
+  /** The file name inside `filesDir` — already made safe and unique by the caller. */
+  name: string
+  attachmentId?: string
+  dataBase64?: string
+}
+
+export interface MarkdownExportRequest {
+  /** Suggested file name for the Save dialog, e.g. `Meeting notes.md`. */
+  suggestedName: string
+  /** The folder the Save dialog opens in (the last one used), if any. */
+  defaultDir?: string | null
+  markdown: string
+  /** The sibling folder the `.md` links files from, e.g. `Meeting notes_files`. Only created when `files` isn't empty. */
+  filesDir: string
+  files: ExportFile[]
+}
+
+export interface PdfExportRequest {
+  suggestedName: string
+  defaultDir?: string | null
+  /** A complete, self-contained HTML document (images inlined) to print. */
+  html: string
+}
+
+/**
+ * - `{ path }`: written to `path`;
+ * - `{ printDialog: true }`: handed to the system print dialog instead (Tauri — choose "Save as PDF" there);
+ * - `null`: the user cancelled the Save dialog.
+ */
+export type ExportResult = { path: string } | { printDialog: true } | null
+
 export interface PluginManifest {
   id: string
   name: string
@@ -268,6 +303,17 @@ export interface IPCAdapter {
   disconnectSync(): Promise<SyncStatus>
   /** The OS "choose a folder" dialog; `null` if cancelled. Rejects where there's none (Tauri, for now) — type the path instead. */
   pickFolder(): Promise<string | null>
+  /**
+   * Page export (issue #34). Shows the Save dialog, then writes the `.md`
+   * and copies `files` into `filesDir` next to it. Resolves to the written
+   * path, or null if cancelled; rejects with a readable message if writing
+   * fails (e.g. a read-only folder).
+   */
+  exportMarkdown(request: MarkdownExportRequest): Promise<ExportResult>
+  /** Prints `html` to a PDF chosen in the Save dialog — or, where the shell can't, opens the print dialog. */
+  exportPdf(request: PdfExportRequest): Promise<ExportResult>
+  /** Shows `path` in the system file manager. */
+  revealInFolder(path: string): Promise<void>
   /** Subscribes to sync events; returns the unsubscribe function. */
   onSyncEvent(handler: (event: SyncEvent) => void): () => void
   /**

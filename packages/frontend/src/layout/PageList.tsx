@@ -1,7 +1,8 @@
 // File panel — DESIGN.md §2.2: files for the selected folder in natural
 // order, new-page flow (folder pick-or-create → name), per-folder filename
 // uniqueness, and search by file name or by content.
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { exportPage, type ExportFormat } from '../lib/exportPage'
 import { useMenuKeyboardNav } from '../lib/useMenuKeyboardNav'
 import { setDragPayload } from '../lib/dragAndDrop'
 import {
@@ -13,6 +14,7 @@ import {
   useNotebookStore,
 } from '../store/notebookStore'
 import { useUIStore } from '../store/uiStore'
+import { ExportToast, type ExportStatus } from './ExportToast'
 import { FileContextMenu } from './FileContextMenu'
 import { PanelContextMenu } from './PanelContextMenu'
 
@@ -171,6 +173,29 @@ export function PageList() {
 
   const [showNewPage, setShowNewPage] = useState(false)
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; fileId: string; fileName: string } | null>(null)
+  const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null)
+  const closeExportToast = useCallback(() => setExportStatus(null), [])
+  const ipcAvailable = getIPCAdapter() !== null
+
+  // Export a page (issue #34) — the result shows in ExportToast.
+  const runExport = (pageId: string, format: ExportFormat) => {
+    const ipc = getIPCAdapter()
+    if (!ipc) return
+    setExportStatus({ kind: 'busy', label: format === 'pdf' ? 'PDF' : 'Markdown' })
+    exportPage(ipc, pageId, format)
+      .then((result) => {
+        if (!result) setExportStatus(null)
+        else if ('path' in result) setExportStatus({ kind: 'done', path: result.path })
+        else setExportStatus({ kind: 'printDialog' })
+      })
+      .catch((err: unknown) => setExportStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) }))
+  }
+  const showInFolder = (path: string) => {
+    getIPCAdapter()
+      ?.revealInFolder(path)
+      .catch((err: unknown) => setExportStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) }))
+  }
+
   // Right-click on the list's empty space (file rows stop their own event).
   const [panelMenu, setPanelMenu] = useState<{ x: number; y: number } | null>(null)
   const width = useUIStore((s) => s.panelWidths.pages) // resizable — PanelResizeHandle
@@ -322,6 +347,7 @@ export function PageList() {
           y={contextMenu.y}
           fileName={contextMenu.fileName}
           onDelete={() => deleteFile(contextMenu.fileId)}
+          onExport={ipcAvailable ? (format) => runExport(contextMenu.fileId, format) : undefined}
           onClose={() => setContextMenu(null)}
         />
       )}
@@ -337,6 +363,8 @@ export function PageList() {
       )}
 
       {showNewPage && <NewPageFlow initialFolderId={selectedFolderId} onClose={() => setShowNewPage(false)} />}
+
+      {exportStatus && <ExportToast status={exportStatus} onShowInFolder={showInFolder} onClose={closeExportToast} />}
     </section>
   )
 }

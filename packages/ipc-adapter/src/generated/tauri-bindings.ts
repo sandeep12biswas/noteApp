@@ -133,6 +133,29 @@ async openAttachment(id: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Shows the Save dialog (tauri-plugin-dialog), then writes the Markdown and
+ * its files. `None` if the dialog was cancelled.
+ */
+async exportMarkdown(suggestedName: string, defaultDir: string | null, markdown: string, filesDir: string, files: ExportFileDto[]) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("export_markdown", { suggestedName, defaultDir, markdown, filesDir, files }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Opens the folder holding `path` in the system file manager.
+ */
+async revealInFolder(path: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reveal_in_folder", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async setPageMode(pageId: string, mode: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_page_mode", { pageId, mode }) };
@@ -454,6 +477,7 @@ export type AttachmentDto = { id: string; fileName: string; mimeType: string; si
  * `AttachmentDto` plus the file's absolute on-disk path (`getAttachment`).
  */
 export type AttachmentWithPathDto = { id: string; fileName: string; mimeType: string; size: number; path: string }
+export type ExportFileDto = { name: string; attachmentId: string | null; dataBase64: string | null }
 export type FolderDto = { id: string; name: string; parentId: string | null; icon: string | null; expanded: boolean }
 export type FolderInput = { id: string; name: string; parentId: string | null; icon: string | null; expanded: boolean }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
