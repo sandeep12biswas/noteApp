@@ -811,3 +811,117 @@ fn a_rename_reaches_a_device_that_pulls_in_the_middle_of_the_upload() {
     a.sync(&memory);
     assert_eq!(peer_names(&a.conn), ["Work phone"]);
 }
+
+// ---- Table templates (#58, tests: #51) ----
+
+fn save_template(conn: &Connection, name: &str, cols: i64) {
+    let table = json!({ "type": "table", "attrs": { "cols": cols } });
+    store::save_table_template(conn, &json!({ "name": name, "table": table, "includesContents": true })).unwrap();
+}
+
+/// (name, cols) of every template on this device.
+fn templates(conn: &Connection) -> Vec<(String, i64)> {
+    store::list_table_templates(conn)
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap().to_string(), t["table"]["attrs"]["cols"].as_i64().unwrap()))
+        .collect()
+}
+
+fn two_synced_devices(cloud: &dyn SyncTarget) -> (Device, Device) {
+    let (mut a, mut b) = (Device::new("a"), Device::new("b"));
+    notebook(&a.conn);
+    a.connect(cloud);
+    b.connect(cloud);
+    settle(&[&a, &b], cloud);
+    (a, b)
+}
+
+// #51 AC1-AC3: save on A → on B; rename on B → on A, old name gone; delete → gone everywhere.
+#[test]
+fn table_templates_sync_saves_renames_and_deletes() {
+    let cloud = MemoryTarget::default();
+    let (a, b) = two_synced_devices(&cloud);
+
+    save_template(&a.conn, "Budget", 3);
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&b.conn), [("Budget".to_string(), 3)]);
+
+    store::rename_table_template(&b.conn, "Budget", "Costs").unwrap();
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&a.conn), [("Costs".to_string(), 3)], "renamed, and no `Budget` left behind");
+
+    save_template(&a.conn, "Costs", 5); // an edit travels too
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&b.conn), [("Costs".to_string(), 5)]);
+
+    store::delete_table_template(&a.conn, "Costs").unwrap();
+    settle(&[&a, &b], &cloud);
+    assert!(templates(&a.conn).is_empty());
+    assert!(templates(&b.conn).is_empty());
+    assert_eq!(dump(&a.conn), dump(&b.conn));
+}
+
+// #51 AC4: names differing only in case are one template once settled.
+#[test]
+fn templates_named_alike_on_two_devices_settle_to_one() {
+    let cloud = MemoryTarget::default();
+    let (a, b) = two_synced_devices(&cloud);
+    save_template(&a.conn, "Budget", 3);
+    save_template(&b.conn, "budget", 4);
+    settle(&[&a, &b], &cloud);
+    let (on_a, on_b) = (templates(&a.conn), templates(&b.conn));
+    assert_eq!(on_a, on_b);
+    assert_eq!(on_a.len(), 1, "{on_a:?}");
+    assert!(["Budget", "budget"].contains(&on_a[0].0.as_str()));
+    assert_eq!(dump(&a.conn), dump(&b.conn));
+}
+
+// #51 AC4 (first sync): both devices had a same-named template before sync was on.
+#[test]
+fn templates_already_on_both_devices_settle_to_one_on_first_sync() {
+    let cloud = MemoryTarget::default();
+    let (mut a, mut b) = (Device::new("a"), Device::new("b"));
+    save_template(&a.conn, "Budget", 3);
+    save_template(&b.conn, "BUDGET", 4);
+    for d in [&a, &b] {
+        d.conn.execute("DELETE FROM sync_outbox", []).unwrap(); // left to bootstrap
+    }
+    a.connect(&cloud);
+    b.connect(&cloud);
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&a.conn), templates(&b.conn));
+    assert_eq!(templates(&a.conn).len(), 1);
+}
+
+// #51 AC5: a device that synced before V14 never bootstraps again; V14's
+// queue statement is what uploads the templates it already had.
+#[test]
+fn a_device_that_synced_before_v14_uploads_its_existing_templates() {
+    let cloud = MemoryTarget::default();
+    let (a, b) = two_synced_devices(&cloud);
+    // Before V14 there were no template triggers: saving queued nothing.
+    save_template(&a.conn, "Budget", 3);
+    a.conn.execute("DELETE FROM sync_outbox", []).unwrap();
+    settle(&[&a, &b], &cloud);
+    assert!(templates(&b.conn).is_empty(), "nothing queued, nothing sent");
+
+    // The upgrade: V14's last statement.
+    let v14 = include_str!("../../migrations/V14__sync_templates.sql");
+    let queue = &v14[v14.rfind("INSERT OR IGNORE INTO sync_outbox").unwrap()..];
+    assert_eq!(a.conn.execute(queue, []).unwrap(), 1);
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&b.conn), [("Budget".to_string(), 3)]);
+    assert_eq!(dump(&a.conn), dump(&b.conn));
+}
+
+// #51: a device with no templates queues nothing on upgrade, so it uploads nothing new.
+#[test]
+fn upgrading_a_device_without_templates_uploads_nothing() {
+    let cloud = MemoryTarget::default();
+    let (a, _b) = two_synced_devices(&cloud);
+    let v14 = include_str!("../../migrations/V14__sync_templates.sql");
+    let queue = &v14[v14.rfind("INSERT OR IGNORE INTO sync_outbox").unwrap()..];
+    assert_eq!(a.conn.execute(queue, []).unwrap(), 0);
+    assert_eq!(a.sync(&cloud).uploaded, None);
+}
