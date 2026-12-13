@@ -198,9 +198,12 @@ fn a_template_from_another_device_is_announced_as_templates_changed() {
     b.wait_for("the first docsChanged event", |b| !b.events_of("docsChanged").is_empty());
     assert!(b.events_of("docsChanged").iter().all(|e| e["templates"] == false), "{:?}", b.events_of("docsChanged"));
 
+    // Wait for A's upload itself: A's status is already "idle" from its
+    // last cycle, so waiting for idle could let B look before A uploads.
+    let seq = |a: &App| a.conn().query_row("SELECT upload_seq FROM sync_settings", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = seq(&a);
     store::save_table_template(&a.conn(), &json!({ "name": "Groceries", "table": { "type": "table" } })).unwrap();
-    a.sync().sync_now().unwrap();
-    a.wait_idle();
+    a.wait_for("A to upload the template", |a| seq(a) > before);
     b.sync().sync_now().unwrap();
     b.wait_for("the templates event", |b| b.events_of("docsChanged").iter().any(|e| e["templates"] == true));
     let event = b.events_of("docsChanged").into_iter().find(|e| e["templates"] == true).unwrap();
