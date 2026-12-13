@@ -1,7 +1,8 @@
 import type { IPCAdapter, SyncStatus } from '@flownote/ipc-adapter'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useCanvasStore } from './canvasStore'
-import { useNotebookStore } from './notebookStore'
+import { setIPCAdapter, useNotebookStore } from './notebookStore'
+import { useTableTemplateStore } from './tableTemplateStore'
 import { startSync, useSyncStore } from './syncStore'
 
 const status = (over: Partial<SyncStatus> = {}): SyncStatus => ({
@@ -54,6 +55,39 @@ describe('syncStore.handleEvent', () => {
     expect(reload).toHaveBeenCalledTimes(1)
     expect(apply).toHaveBeenCalledWith('p1')
     expect(useSyncStore.getState().pageRevs).toEqual({ p1: 1, p2: 2 })
+  })
+})
+
+describe('docsChanged with templates (#50)', () => {
+  it('reloads the table template list only when the templates changed', async () => {
+    const load = vi.spyOn(useTableTemplateStore.getState(), 'load').mockResolvedValue()
+    const reload = vi.spyOn(useNotebookStore.getState(), 'reloadFromIPC').mockResolvedValue()
+
+    await useSyncStore.getState().handleEvent({ type: 'docsChanged', pageIds: ['p2'], folders: true })
+    expect(load).not.toHaveBeenCalled() // an older backend sends no `templates`
+    await useSyncStore.getState().handleEvent({ type: 'docsChanged', pageIds: [], folders: false, templates: false })
+    expect(load).not.toHaveBeenCalled()
+
+    await useSyncStore.getState().handleEvent({ type: 'docsChanged', pageIds: [], folders: false, templates: true })
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(reload).toHaveBeenCalledTimes(1) // only the first event's `folders`
+  })
+
+  it('shows another device\'s template in the list after the event', async () => {
+    const listTableTemplates = vi.fn().mockResolvedValue([])
+    setIPCAdapter({ listTableTemplates } as unknown as IPCAdapter)
+    try {
+      await useTableTemplateStore.getState().load()
+      expect(useTableTemplateStore.getState().templates).toEqual([])
+
+      const groceries = { name: 'Groceries', table: { type: 'table' }, includesContents: true, createdAt: 1, updatedAt: 2 }
+      listTableTemplates.mockResolvedValue([groceries])
+      await useSyncStore.getState().handleEvent({ type: 'docsChanged', pageIds: [], folders: false, templates: true })
+      expect(useTableTemplateStore.getState().templates).toEqual([groceries])
+    } finally {
+      setIPCAdapter(null)
+      useTableTemplateStore.setState({ templates: [], loaded: false, error: null })
+    }
   })
 })
 

@@ -185,6 +185,31 @@ fn an_edit_reaches_the_other_device_by_itself() {
     std::fs::remove_dir_all(&cloud).ok();
 }
 
+// #50 AC1: a template from another device is announced with `templates`,
+// so the UI reloads its template list; note-only changes don't set it.
+#[test]
+fn a_template_from_another_device_is_announced_as_templates_changed() {
+    let cloud = temp_dir("cloud-templates");
+    let (a, b) = (App::new("ta"), App::new("tb"));
+    write_note(&a.conn(), "p1", "s1", "hello");
+    a.join(&cloud);
+    a.wait_idle();
+    b.join(&cloud);
+    b.wait_for("the first docsChanged event", |b| !b.events_of("docsChanged").is_empty());
+    assert!(b.events_of("docsChanged").iter().all(|e| e["templates"] == false), "{:?}", b.events_of("docsChanged"));
+
+    store::save_table_template(&a.conn(), &json!({ "name": "Groceries", "table": { "type": "table" } })).unwrap();
+    a.sync().sync_now().unwrap();
+    a.wait_idle();
+    b.sync().sync_now().unwrap();
+    b.wait_for("the templates event", |b| b.events_of("docsChanged").iter().any(|e| e["templates"] == true));
+    let event = b.events_of("docsChanged").into_iter().find(|e| e["templates"] == true).unwrap();
+    assert_eq!(event["folders"], false, "{event}");
+    assert_eq!(event["pageIds"], json!([]), "{event}");
+    let names: Vec<Value> = store::list_table_templates(&b.conn()).unwrap().iter().map(|t| t["name"].clone()).collect();
+    assert_eq!(names, [json!("Groceries")]);
+}
+
 #[test]
 fn the_interval_picks_up_other_devices_changes() {
     let cloud = temp_dir("cloud");
