@@ -44,7 +44,15 @@ Each device uploads its changes as encrypted bundles of Automerge documents:
 - `templates` holds the table templates, keyed by name ignoring case;
 - `page:<id>` holds one page's segments, attachments list and ink.
 
-Attachment files travel as separate encrypted blobs.
+Attachment files travel as separate encrypted blobs, named by the hash of their contents (`blobs/<sha256>.enc`), so a file attached twice is stored once.
+
+**Removed attachments leave the cloud after 30 days.**
+- Once a day, each device lists `blobs/` and notes the blobs that nothing uses. A blob is in use if a live attachment in any page document, or an attachment on that device not uploaded yet, refers to it.
+- A blob that stays unused for 30 days, as seen by that device, is deleted.
+- If an attachment comes back within the 30 days (another device's edit beat the delete), its blob is in use again and the count starts over.
+- If it comes back later, any device that still has the file uploads it again.
+- The one case that can lose a file: a device offline for more than 30 days restores an attachment whose file it never downloaded. FlowNote then shows the attachment as missing.
+- Each device keeps its own count (`sync_blob_orphans`), and two devices deleting the same blob is harmless.
 
 Everything except `vault.json` is encrypted on the device with the user's sync passphrase before upload (`flownote_core::crypto`). The provider stores ciphertext and can't read notes. A lost passphrase can't be recovered: the cloud copy is then unreadable, though each device still has its notes.
 
