@@ -1,5 +1,5 @@
 {
-  "captured": "2026-11-11T17:54:23.993Z",
+  "captured": "2026-12-13T10:00:13.180Z",
   "results": [
     {
       "name": "01-first-launch",
@@ -159,6 +159,10 @@
     },
     {
       "name": "37-template-manager",
+      "ok": true
+    },
+    {
+      "name": "40-export-menu",
       "ok": true
     },
     {
