@@ -18,9 +18,10 @@
 //!
 //! Events, all JSON with a `type`:
 //! - `status`: the same object [`SyncService::status`] returns;
-//! - `docsChanged`: `{ pageIds, folders }` — pages whose segments, ink or
-//!   attachments another device changed, and whether the folder tree, page
-//!   list or dictionary changed;
+//! - `docsChanged`: `{ pageIds, folders, templates }` — pages whose
+//!   segments, ink or attachments another device changed, whether the folder
+//!   tree, page list or dictionary changed, and whether the table templates
+//!   did;
 //! - `conflict`: `{ segmentIds }` — conflict copies just created;
 //! - `signIn`: `{ url }` — a cloud sign-in is waiting in the browser at
 //!   `url` (shown as a link in case the browser didn't open).
@@ -705,8 +706,11 @@ impl Shared {
             Ok(Some(report)) => {
                 let page_ids: Vec<&str> = report.changed_docs.iter().filter_map(|d| d.strip_prefix("page:")).collect();
                 let folders = report.changed_docs.iter().any(|d| d == crdt::NOTEBOOK_DOC);
-                if folders || !page_ids.is_empty() {
-                    (self.emit)(json!({ "type": "docsChanged", "pageIds": page_ids, "folders": folders }));
+                let templates = report.changed_docs.iter().any(|d| d == crdt::TEMPLATES_DOC);
+                if folders || templates || !page_ids.is_empty() {
+                    (self.emit)(json!({
+                        "type": "docsChanged", "pageIds": page_ids, "folders": folders, "templates": templates
+                    }));
                 }
                 if !report.conflict_copies.is_empty() {
                     (self.emit)(json!({ "type": "conflict", "segmentIds": report.conflict_copies }));

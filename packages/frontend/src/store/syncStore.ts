@@ -3,6 +3,7 @@
 // applies what other devices changed:
 // - `docsChanged` with `folders` → folders/pages and the personal
 //   dictionary are loaded again;
+// - `docsChanged` with `templates` → the table template list is loaded again;
 // - `docsChanged` for the open page → its segments reload in place
 //   (`canvasStore.applyRemoteSegments`), and `pageRevs` makes InkLayer
 //   reload the page's ink;
@@ -15,6 +16,7 @@ import { create } from 'zustand'
 import { hydratePersonalDictionary } from '../lib/spellcheck'
 import { useCanvasStore } from './canvasStore'
 import { useNotebookStore } from './notebookStore'
+import { useTableTemplateStore } from './tableTemplateStore'
 
 /** On window focus, sync if the last sync is older than this. */
 const FOCUS_SYNC_AFTER_MS = 30_000
@@ -94,6 +96,10 @@ export const useSyncStore = create<SyncStoreState>((set, get) => {
           if (event.folders) {
             work.push(useNotebookStore.getState().reloadFromIPC().catch(logFailure('reloading folders and pages')))
             work.push(hydratePersonalDictionary().catch(logFailure('reloading the dictionary')))
+          }
+          if (event.templates) {
+            // `load` reports its own failures in the store's `error`.
+            work.push(useTableTemplateStore.getState().load())
           }
           const open = useNotebookStore.getState().selectedFileId
           if (open && event.pageIds.includes(open)) {

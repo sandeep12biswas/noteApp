@@ -143,15 +143,16 @@ export interface SyncConfigInput {
  * Pushed by the backend:
  * - `status` on every change of `SyncStatus`;
  * - `docsChanged` after another device's changes were applied: the pages
- *   whose segments/ink/attachments changed, and whether folders, the page
- *   list or the dictionary did (`folders`);
+ *   whose segments/ink/attachments changed, whether folders, the page
+ *   list or the dictionary did (`folders`), and whether the table templates
+ *   did (`templates`; absent from backends older than #50);
  * - `conflict` when concurrent edits to one segment were kept as conflict copies;
  * - `signIn` when a cloud sign-in is waiting in the browser at `url` (to show
  *   as a link in case the browser didn't open).
  */
 export type SyncEvent =
   | { type: 'status'; status: SyncStatus }
-  | { type: 'docsChanged'; pageIds: string[]; folders: boolean }
+  | { type: 'docsChanged'; pageIds: string[]; folders: boolean; templates?: boolean }
   | { type: 'conflict'; segmentIds: string[] }
   | { type: 'signIn'; url: string }
 
