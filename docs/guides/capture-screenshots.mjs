@@ -729,6 +729,33 @@ await step('37-template-manager', async () => {
   await tab('Home').click()
 })
 
+// ---------------------------------------------------------------- export
+await step('40-export-menu', async () => {
+  await fileButton('Shopping list').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Export/ }).click()
+  const pdf = page.getByRole('menuitem', { name: 'PDF…' })
+  await pdf.waitFor()
+  await wait(300)
+  // The page list item, its menu and the Export submenu, in one picture.
+  const boxes = await Promise.all(
+    [fileButton('Shopping list'), page.getByRole('menuitem', { name: /Export/ }), pdf, page.getByRole('menuitem', { name: 'Markdown (.md)…' })].map((l) => l.boundingBox()),
+  )
+  const menu = await page.getByRole('menuitem', { name: /Export/ }).evaluate((el) => {
+    const r = el.closest('[role="menu"]')?.getBoundingClientRect()
+    return r && { x: r.x, y: r.y, width: r.width, height: r.height }
+  })
+  const all = [...boxes, menu].filter(Boolean)
+  const pad = 12
+  const x = Math.max(0, Math.min(...all.map((b) => b.x)) - pad)
+  const y = Math.max(0, Math.min(...all.map((b) => b.y)) - pad)
+  const right = Math.max(...all.map((b) => b.x + b.width)) + pad
+  const bottom = Math.max(...all.map((b) => b.y + b.height)) + pad
+  await page.screenshot({ path: path.join(OUT, '40-export-menu.png'), clip: { x, y, width: right - x, height: bottom - y } })
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await wait(200)
+})
+
 // ----------------------------------------------------------------- sync
 await step('29-sync-settings', async () => {
   await tab('View').click()
