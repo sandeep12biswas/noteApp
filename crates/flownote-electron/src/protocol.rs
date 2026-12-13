@@ -193,6 +193,13 @@ pub fn dispatch(conn: &Connection, req: Request) -> Response {
             },
         },
 
+        // Page export (issue #34): writes the Markdown and copies its files;
+        // returns the names of attachments that no longer exist.
+        "export_markdown" => match flownote_core::export::export_markdown(conn, &req.params) {
+            Ok(skipped) => Response::ok(req.id, serde_json::json!({ "skipped": skipped })),
+            Err(e) => Response::err(req.id, e),
+        },
+
         "set_page_mode" => match set_page_mode(conn, &req.params) {
             Ok(()) => Response::ok(req.id, Value::Null),
             Err(e) => Response::err(req.id, e.to_string()),
@@ -1443,6 +1450,22 @@ mod tests {
 
         assert!(dispatch_sync(&sync, &req(5, "list_folders", Value::Null)).is_none(), "not a sync method");
         drop(sync);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn export_markdown_writes_the_file() {
+        let dir = std::env::temp_dir().join(format!("flownote-sidecar-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = db::open_in_memory().unwrap();
+        let md = dir.join("page.md");
+        let res = dispatch(&conn, Request { id: 90, method: "export_markdown".into(),
+            params: json!({ "path": md.to_str().unwrap(), "markdown": "# page\n", "filesDir": "page_files", "files": [] }) });
+        assert_eq!(res.error, None);
+        assert_eq!(res.result, Some(json!({ "skipped": [] })));
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), "# page\n");
+        let bad = dispatch(&conn, Request { id: 91, method: "export_markdown".into(), params: json!({ "markdown": "x" }) });
+        assert!(bad.error.is_some());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

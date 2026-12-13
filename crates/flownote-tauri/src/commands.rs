@@ -415,6 +415,82 @@ pub fn open_attachment(state: State<AppState>, id: String) -> Result<(), String>
     open::that_detached(&attachment.path).map_err(|e| format!("could not open {}: {e}", attachment.path))
 }
 
+// ---- Page export (issue #34) ----
+
+// One file to put next to an exported `.md`: an attachment copied by id, or
+// inline bytes (the drawing). See flownote_core::export.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportFileDto {
+    pub name: String,
+    pub attachment_id: Option<String>,
+    pub data_base64: Option<String>,
+}
+
+/// Linux file dialogs don't add the chosen filter's extension; add it when the name has none.
+pub fn with_extension(path: std::path::PathBuf, extension: &str) -> std::path::PathBuf {
+    let has = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension));
+    if has {
+        path
+    } else {
+        let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(format!(".{extension}"));
+        path.with_file_name(name)
+    }
+}
+
+/// Writes the export once a path is chosen — the testable half of `export_markdown`.
+pub fn export_markdown_impl(
+    conn: &Connection,
+    path: &std::path::Path,
+    markdown: &str,
+    files_dir: &str,
+    files: Vec<ExportFileDto>,
+) -> Result<(), String> {
+    let files: Vec<flownote_core::export::ExportFile> = files
+        .into_iter()
+        .map(|f| flownote_core::export::ExportFile { name: f.name, attachment_id: f.attachment_id, data_base64: f.data_base64 })
+        .collect();
+    flownote_core::export::write_markdown_export(conn, path, markdown, files_dir, &files).map(|_| ())
+}
+
+/// Shows the Save dialog (tauri-plugin-dialog), then writes the Markdown and
+/// its files. `None` if the dialog was cancelled.
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_arguments)]
+pub async fn export_markdown(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    suggested_name: String,
+    default_dir: Option<String>,
+    markdown: String,
+    files_dir: String,
+    files: Vec<ExportFileDto>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app.dialog().file().set_file_name(&suggested_name).add_filter("Markdown", &["md"]);
+    if let Some(dir) = default_dir.filter(|d| std::path::Path::new(d).is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    // The dialog blocks until closed, so keep it off the async runtime's threads.
+    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(chosen) = chosen else { return Ok(None) };
+    let path = with_extension(chosen.into_path().map_err(|e| e.to_string())?, "md");
+    with_conn(&state, |c| export_markdown_impl(c, &path, &markdown, &files_dir, files))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Opens the folder holding `path` in the system file manager.
+#[tauri::command]
+#[specta::specta]
+pub fn reveal_in_folder(path: String) -> Result<(), String> {
+    let folder = std::path::Path::new(&path).parent().ok_or_else(|| format!("{path} has no folder"))?;
+    open::that_detached(folder).map_err(|e| format!("could not open {}: {e}", folder.display()))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn set_page_mode(state: State<AppState>, page_id: String, mode: String) -> Result<(), String> {
@@ -1208,5 +1284,26 @@ mod tests {
 
         plugin_storage_delete_impl(&conn, "com.sandeep.spreadsheet", "k").unwrap();
         assert_eq!(plugin_storage_get_impl(&conn, "com.sandeep.spreadsheet", "k").unwrap(), None);
+    }
+
+    #[test]
+    fn with_extension_adds_a_missing_extension_only() {
+        use std::path::PathBuf;
+        assert_eq!(with_extension(PathBuf::from("/x/notes"), "md"), PathBuf::from("/x/notes.md"));
+        assert_eq!(with_extension(PathBuf::from("/x/notes.MD"), "md"), PathBuf::from("/x/notes.MD"));
+        assert_eq!(with_extension(PathBuf::from("/x/v1.2"), "pdf"), PathBuf::from("/x/v1.2.pdf"));
+    }
+
+    #[test]
+    fn export_markdown_impl_writes_the_file_and_inline_files() {
+        let dir = std::env::temp_dir().join(format!("flownote-tauri-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = db::open_in_memory().unwrap();
+        let md = dir.join("page.md");
+        let files = vec![ExportFileDto { name: "drawing.png".into(), attachment_id: None, data_base64: Some("SU5L".into()) }];
+        export_markdown_impl(&conn, &md, "# page\n", "page_files", files).unwrap();
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), "# page\n");
+        assert_eq!(std::fs::read(dir.join("page_files/drawing.png")).unwrap(), b"INK");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

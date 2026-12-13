@@ -50,6 +50,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        // The Save dialog for page export (issue #34), used from Rust only.
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(specta_builder.invoke_handler())
         // Plugin files/SDK and attachment bytes — see flownote_tauri::protocols.
         .register_uri_scheme_protocol(PLUGIN_SCHEME, |ctx, request| {

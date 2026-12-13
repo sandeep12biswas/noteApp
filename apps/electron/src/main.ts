@@ -6,6 +6,7 @@ import { createIPCHandler } from 'electron-trpc/main'
 import { app, BrowserWindow, dialog, net, protocol, shell } from 'electron'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { appRouter, type Context } from './trpc/router'
@@ -88,6 +89,30 @@ const FRAMELESS = process.platform === 'linux'
  */
 const ROUNDED_WINDOW = FRAMELESS && process.env.FLOWNOTE_SQUARE_WINDOW !== '1' && !app.commandLine.hasSwitch('square-window')
 
+/**
+ * Page export to PDF (issue #34): loads the self-contained print document
+ * (packages/frontend/src/lib/exportHtml.ts) into a hidden window — from a
+ * temp file, since a large `data:` URL can't be navigated to — and writes
+ * Chromium's `printToPDF` of it to `path`. Scripts are off: the document
+ * is static.
+ */
+async function printHtmlToPdf(html: string, path: string): Promise<void> {
+  const dir = await mkdtemp(join(app.getPath('temp'), 'flownote-export-'))
+  const htmlPath = join(dir, 'page.html')
+  const win = new BrowserWindow({ show: false, width: 1024, height: 1400, webPreferences: { javascript: false, sandbox: true } })
+  try {
+    await writeFile(htmlPath, html, 'utf8')
+    await win.loadFile(htmlPath)
+    const pdf = await win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, generateTaggedPDF: true })
+    await writeFile(path, pdf).catch((err: NodeJS.ErrnoException) => {
+      throw new Error(`Couldn't write ${path}: ${err.code === 'EACCES' || err.code === 'EPERM' ? 'permission denied' : err.message}`)
+    })
+  } finally {
+    win.destroy()
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
 function createWindow(sidecar: SidecarSupervisor): void {
   // Theme (light/dark/system) is renderer-owned and localStorage-persisted
   // (packages/frontend/src/store/themeStore.ts) — nativeTheme.themeSource
@@ -134,6 +159,16 @@ function createWindow(sidecar: SidecarSupervisor): void {
         const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })
         return result.canceled ? null : (result.filePaths[0] ?? null)
       },
+      saveDialog: async ({ defaultPath, filterName, extension }) => {
+        const result = await dialog.showSaveDialog(win, {
+          defaultPath,
+          filters: [{ name: filterName, extensions: [extension] }],
+          properties: ['createDirectory', 'showOverwriteConfirmation'],
+        })
+        return result.canceled || !result.filePath ? null : result.filePath
+      },
+      printHtmlToPdf,
+      revealInFolder: (path) => shell.showItemInFolder(path),
       window: {
         frameless: FRAMELESS,
         rounded: ROUNDED_WINDOW,
