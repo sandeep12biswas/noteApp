@@ -5,10 +5,11 @@
 import { createIPCHandler } from 'electron-trpc/main'
 import { app, BrowserWindow, dialog, net, protocol, shell } from 'electron'
 import { appPlatform } from './appInfo'
+import { planUserManual, USER_MANUAL_MISSING, userCacheDir } from './userManual'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { appRouter, type Context } from './trpc/router'
 import { systemButtonLayout } from './buttonLayout'
@@ -63,6 +64,37 @@ function frontendDistDir(): string {
   if (app.isPackaged) return join(process.resourcesPath, 'frontend')
   // apps/electron/dist/main.js -> apps/electron -> apps -> repo root -> packages/frontend/dist
   return join(__dirname, '..', '..', '..', 'packages', 'frontend', 'dist')
+}
+
+/**
+ * Help ▸ User manual (#80): opens the FlowNote Guide PDF bundled with this
+ * copy of the app (electron-builder `extraResources` → `<resources>/docs/`),
+ * or the repo's in an unpackaged build. An AppImage's copy goes to the cache
+ * first, since its mount disappears when FlowNote quits.
+ */
+async function openUserManual(): Promise<void> {
+  const plan = planUserManual({
+    packaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    // apps/electron/dist/main.js -> apps/electron -> apps -> repo root
+    repoRoot: join(__dirname, '..', '..', '..'),
+    appImage: process.env.APPIMAGE,
+    cacheDir: userCacheDir(process.env, app.getPath('home')),
+    version: app.getVersion(),
+    exists: existsSync,
+  })
+  if (plan.kind === 'missing') throw new Error(USER_MANUAL_MISSING)
+  let path: string
+  if (plan.kind === 'copyThenOpen') {
+    await mkdir(dirname(plan.to), { recursive: true })
+    await copyFile(plan.from, plan.to)
+    path = plan.to
+  } else {
+    path = plan.path
+  }
+  // Looked up at call time (not captured) so e2e tests can stub it.
+  const error = await shell.openPath(path)
+  if (error) throw new Error(`Couldn't open the user manual: ${error}`)
 }
 
 function spawnSidecar(): SupervisedProcess {
@@ -171,6 +203,7 @@ function createWindow(sidecar: SidecarSupervisor): void {
       printHtmlToPdf,
       revealInFolder: (path) => shell.showItemInFolder(path),
       appInfo: () => ({ version: app.getVersion(), platform: appPlatform(process.platform) }),
+      openUserManual,
       window: {
         frameless: FRAMELESS,
         rounded: ROUNDED_WINDOW,

@@ -756,6 +756,27 @@ await step('40-export-menu', async () => {
   await wait(200)
 })
 
+// ----------------------------------------------------------------- help (#79, #80)
+await step('41-help-tab', async () => {
+  await tab('Help').click()
+  await page.getByRole('button', { name: 'User manual' }).waitFor()
+  await wait(200)
+  // The tab row and the Help tools, not the empty rest of the ribbon.
+  const about = await page.getByRole('button', { name: 'About FlowNote' }).boundingBox()
+  await shot('41-help-tab', page.getByTestId('ribbon-root'), 0, { maxWidth: Math.max(520, Math.ceil(about.x + about.width + 40)) })
+})
+
+await step('42-about-dialog', async () => {
+  await page.getByRole('button', { name: 'About FlowNote' }).click()
+  const dlg = page.getByRole('dialog', { name: 'About FlowNote' })
+  await dlg.getByTestId('about-version').filter({ hasText: /^Version \d/ }).waitFor()
+  await wait(300)
+  await shot('42-about-dialog', dlg, 12)
+  await page.keyboard.press('Escape')
+  await tab('Home').click()
+  await wait(200)
+})
+
 // ----------------------------------------------------------------- sync
 await step('29-sync-settings', async () => {
   await tab('View').click()

@@ -217,6 +217,10 @@ export class TauriIPCAdapter implements IPCAdapter {
     return { version: info.version, platform: info.platform as AppPlatform }
   }
 
+  async openUserManual(): Promise<void> {
+    unwrap(await commands.openUserManual())
+  }
+
   async signInSync(target: SyncCloudTarget): Promise<SyncStatus> {
     return unwrap(await commands.syncSignIn(target)) as unknown as SyncStatus
   }

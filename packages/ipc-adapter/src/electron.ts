@@ -81,6 +81,7 @@ interface ElectronRouter {
   exportPdf: { mutate: (request: PdfExportRequest) => Promise<ExportResult> }
   revealInFolder: { mutate: (path: string) => Promise<void> }
   appInfo: { query: () => Promise<AppInfo> }
+  openUserManual: { mutate: () => Promise<void> }
   syncSignIn: { mutate: (target: SyncCloudTarget) => Promise<SyncStatus> }
   syncCancelSignIn: { mutate: () => Promise<SyncStatus> }
   syncNow: { mutate: () => Promise<SyncStatus> }
@@ -272,6 +273,10 @@ export class ElectronIPCAdapter implements IPCAdapter {
 
   async getAppInfo(): Promise<AppInfo> {
     return getClient().appInfo.query()
+  }
+
+  async openUserManual(): Promise<void> {
+    await getClient().openUserManual.mutate()
   }
 
   async signInSync(target: SyncCloudTarget): Promise<SyncStatus> {

@@ -357,6 +357,7 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
 
 <div class="new">
   <ul>
+    <li><strong>Help tab.</strong> <em>Help → User manual</em> opens this guide from inside FlowNote, and <em>Help → About FlowNote</em> shows which version you're running.</li>
     <li><strong>Export a page</strong> to PDF or Markdown (.md): right-click it in the Pages panel and choose <em>Export</em>.</li>
     <li><strong>Table templates sync.</strong> With Backup &amp; Sync on, your table templates are on all your computers.</li>
     <li><strong>Tidy cloud storage.</strong> The files of attachments you delete are removed from your sync storage after 30 days.</li>
@@ -384,6 +385,7 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
     <tr><td>AI</td><td>Draft text with Claude, Gemini, OpenAI, or a local model through Ollama</td></tr>
     <tr><td>Plugins</td><td>New block types, such as the Spreadsheet plugin</td></tr>
     <tr><td>Sharing</td><td>Export a page to PDF or Markdown (.md)</td></tr>
+    <tr><td>Help</td><td>This user manual and the FlowNote version, from the Help tab</td></tr>
     <tr><td>Sync</td><td>End-to-end encrypted Backup &amp; Sync via OneDrive, Google Drive or any folder, including your table templates</td></tr>
   </tbody>
 </table>
@@ -399,7 +401,7 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
 <table>
   <thead><tr><th>Area</th><th>What it's for</th></tr></thead>
   <tbody>
-    <tr><td><strong>Ribbon</strong> (top)</td><td>Tabs of tools: <em>Home</em> (text formatting), <em>Insert</em> (tables, AI), <em>Draw</em> (ink), <em>View</em> (zoom, page colour, sync).</td></tr>
+    <tr><td><strong>Ribbon</strong> (top)</td><td>Tabs of tools: <em>Home</em> (text formatting), <em>Insert</em> (tables, AI), <em>Draw</em> (ink), <em>View</em> (zoom, page colour, sync), <em>Help</em> (this user manual, About FlowNote).</td></tr>
     <tr><td><strong>Folders panel</strong> (left)</td><td>Your folders and sub-folders, each with a count of its pages. <em>Plugins</em> at the bottom opens the Plugin Manager.</td></tr>
     <tr><td><strong>Pages panel</strong> (middle)</td><td>The pages in the selected folder, a <strong>+</strong> button for a new page, and search.</td></tr>
     <tr><td><strong>Editor</strong> (right)</td><td>The page title and date, and the canvas you write on.</td></tr>
@@ -873,6 +875,35 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
 </section>
 
 <!-- ================================================================== -->
+<section class="chapter" id="help">
+<h2>Help and About</h2>
+
+<div class="feature">
+<h3>Opening the user manual</h3>
+<p class="what"><span class="label">What it does.</span> Opens this guide, the copy that came with your version of FlowNote, in your computer's PDF viewer. It's installed with the app, so it works offline.</p>
+<p class="how"><span class="label">How to use it.</span></p>
+<ol class="steps">
+  <li>Click the <strong>Help</strong> tab in the ribbon.</li>
+  <li>Click <strong>User manual</strong>.</li>
+</ol>
+<figure class="small"><img src="screenshots/41-help-tab.png" alt=""><figcaption>The Help tab</figcaption></figure>
+<div class="note"><p>On Windows the guide is also in the Start menu, as <em>FlowNote Guide</em>. On Linux, if you run the AppImage directly, FlowNote first copies the guide to <code>~/.cache/flownote</code> so it stays open after you quit FlowNote.</p></div>
+</div>
+
+<div class="feature">
+<h3>Finding out which version you have</h3>
+<p class="what"><span class="label">What it does.</span> Shows the FlowNote version you're running and your operating system, for example when checking for an update or reporting a problem.</p>
+<p class="how"><span class="label">How to use it.</span></p>
+<ol class="steps">
+  <li>Click the <strong>Help</strong> tab, then <strong>About FlowNote</strong>.</li>
+  <li>Click <strong>Copy</strong> to copy the version (e.g. <em>FlowNote 1.0.0 (Linux)</em>) to paste into an email or a bug report.</li>
+  <li>Click <strong>User manual</strong> to open this guide, or <strong>Close</strong> (or press <kbd>Esc</kbd>) to go back to your notes.</li>
+</ol>
+<figure class="small"><img src="screenshots/42-about-dialog.png" alt=""><figcaption>About FlowNote</figcaption></figure>
+</div>
+</section>
+
+<!-- ================================================================== -->
 <section class="chapter" id="shortcuts">
 <h2>Keyboard shortcuts</h2>
 <p>These work while you're typing in a segment.</p>
@@ -916,6 +947,8 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
     <tr><td>Sync error saying a sync document "was made by a newer FlowNote", or naming an "unknown sync document"</td><td>Another of your devices has a newer FlowNote. Update FlowNote on this computer; sync then carries on where it stopped, and nothing is lost.</td></tr>
     <tr><td>The Spreadsheet plugin doesn't appear in the "/" menu on Windows</td><td>A known issue in this version: plugins don't load yet in the Windows app. It works on Linux. A fix is planned.</td></tr>
     <tr><td>On Linux the window has black corners, or its edges can't be dragged to resize it</td><td>Your desktop isn't drawing see-through windows. Start FlowNote with square corners from a terminal: <code>flownote --square-window</code> (or set <code>FLOWNOTE_SQUARE_WINDOW=1</code>).</td></tr>
+    <tr><td><em>Help → User manual</em> says the user manual isn't installed</td><td>The guide file was removed from FlowNote's install folder. Install FlowNote again (your notes are kept), or open <code>FlowNote-Guide.pdf</code> from the <em>docs</em> folder of the download.</td></tr>
+    <tr><td><em>Help → User manual</em> says it couldn't open the user manual</td><td>Your computer has no PDF viewer set up. Install one (for example your desktop's document viewer, or a web browser), then try again.</td></tr>
     <tr><td>Sync says it needs attention</td><td>Open <strong>View → Sync…</strong> to see what's wrong. Often you just need to sign in again.</td></tr>
     <tr><td>FlowNote takes several seconds to start (Linux, just-for-me install)</td><td>Install FUSE 2: <code>sudo apt install libfuse2t64</code> (or <code>libfuse2</code>), then run the installer again.</td></tr>
   </tbody>
@@ -927,6 +960,8 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
 <h2>Frequently asked questions</h2>
 <h4>Does FlowNote need an internet connection?</h4>
 <p>No. Everything works offline. The internet is only used for Backup &amp; Sync to OneDrive or Google Drive, and for AI services you choose to set up.</p>
+<h4>Which version of FlowNote do I have?</h4>
+<p>Click <strong>Help → About FlowNote</strong>. The same version is on the cover of this guide.</p>
 <h4>Will uninstalling delete my notes?</h4>
 <p>Not unless you ask it to. Both the Linux and Windows uninstallers keep your notes by default.</p>
 <h4>How do I move my notes to a new computer?</h4>

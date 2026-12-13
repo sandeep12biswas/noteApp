@@ -26,6 +26,10 @@ extraResources:
     to: frontend
   - from: ../../target/release/flownote-electron
     to: bin/flownote-electron
+  # Help ▸ User manual (#80) opens this copy, so the guide is inside the
+  # installed app (AppImage and .deb), not only in the downloaded bundle.
+  - from: ../../docs/FlowNote-Guide.pdf
+    to: docs/FlowNote-Guide.pdf
 linux:
   target:
     - deb

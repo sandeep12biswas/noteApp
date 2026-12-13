@@ -22,6 +22,7 @@ import { useEffectiveBackground } from '../store/editorBackgroundStore'
 import { useThemeStore } from '../store/themeStore'
 import { MAX_ZOOM, MIN_ZOOM, RIBBON_TABS, type RibbonTab, useUIStore } from '../store/uiStore'
 import { AboutDialog } from './AboutDialog'
+import { useOpenUserManual } from '../lib/userManual'
 import { AiSettingsDialog } from './AiSettingsDialog'
 import { ColorPickerMenu } from './ColorPickerMenu'
 import { TableRibbonGroup } from './TableRibbonGroup'
@@ -529,9 +530,11 @@ function ViewToolsPanel() {
 }
 
 // Help (#79): FlowNote has no menu bar, so the ribbon's last tab is its Help
-// menu. About FlowNote shows the running version.
+// menu. User manual (#80) opens the guide that ships with the app; About
+// FlowNote shows the running version.
 function HelpToolsPanel() {
   const [aboutOpen, setAboutOpen] = useState(false)
+  const manual = useOpenUserManual()
   function closeAbout() {
     setAboutOpen(false)
     // Back to where the user was: the Help tab.
@@ -539,9 +542,18 @@ function HelpToolsPanel() {
   }
   return (
     <div className="flex items-center gap-1">
+      <RibbonButton label="User manual" onClick={() => void manual.open()}>
+        User manual
+      </RibbonButton>
+      <Divider />
       <RibbonButton label="About FlowNote" onClick={() => setAboutOpen(true)}>
         About FlowNote
       </RibbonButton>
+      {manual.error && (
+        <span role="alert" className="ml-2 text-xs text-red-600 dark:text-red-400">
+          {manual.error}
+        </span>
+      )}
       {aboutOpen && <AboutDialog onClose={closeAbout} />}
     </div>
   )

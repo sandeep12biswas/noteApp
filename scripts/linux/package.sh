@@ -34,7 +34,8 @@ Builds the FlowNote Linux release bundle into dist-release/.
   --skip-install   Don't run `pnpm install --frozen-lockfile` first.
 
 Requires pnpm, node and cargo on PATH. The guide (FlowNote-Guide.pdf/.docx)
-is taken from docs/ (regenerate it with `pnpm docs`).
+is taken from docs/ (regenerate it with `pnpm docs`); the PDF is required,
+because the app itself ships it for Help ▸ User manual.
 EOF
 }
 while [ $# -gt 0 ]; do
@@ -86,6 +87,8 @@ step "Building the flownote-electron sidecar (release)"
 cargo build --release -p flownote-electron
 
 step "Packaging (.deb + AppImage)"
+# Help ▸ User manual (#80) opens the guide bundled inside the app.
+[ -s docs/FlowNote-Guide.pdf ] || { echo "error: docs/FlowNote-Guide.pdf is missing (run: pnpm docs); the app's Help ▸ User manual needs it" >&2; exit 1; }
 (cd apps/electron && pnpm exec electron-builder --linux --publish never)
 
 step "Assembling $NAME"
@@ -94,6 +97,12 @@ mkdir -p "$BUNDLE/lib" "$BUNDLE/docs"
 deb="$(ls -t apps/electron/release/FlowNote-"$VERSION"-*.deb | head -n1)"
 appimage="$(ls -t apps/electron/release/FlowNote-"$VERSION"-*.AppImage | head -n1)"
 cp "$deb" "$appimage" "$BUNDLE/"
+# The user manual must be inside the installed app, not just the bundle (#80).
+# (grep -c, not -q: -q would exit early and, with pipefail, fail on dpkg-deb's SIGPIPE.)
+[ "$(dpkg-deb -c "$deb" | grep -c '/resources/docs/FlowNote-Guide\.pdf$')" -ge 1 ] \
+  || { echo "error: $deb doesn't contain resources/docs/FlowNote-Guide.pdf" >&2; exit 1; }
+[ -s apps/electron/release/linux-unpacked/resources/docs/FlowNote-Guide.pdf ] \
+  || { echo "error: the AppImage's app folder doesn't contain resources/docs/FlowNote-Guide.pdf" >&2; exit 1; }
 cp packaging/linux/install.sh packaging/linux/uninstall.sh packaging/linux/README.txt "$BUNDLE/"
 cp packaging/linux/lib/ui.sh "$BUNDLE/lib/"
 cp packaging/RELEASE-NOTICE.txt "$BUNDLE/"

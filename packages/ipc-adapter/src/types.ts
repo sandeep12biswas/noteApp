@@ -317,6 +317,12 @@ export interface IPCAdapter {
   revealInFolder(path: string): Promise<void>
   /** The running app's version and OS, for Help ▸ About FlowNote (#79). */
   getAppInfo(): Promise<AppInfo>
+  /**
+   * Opens the FlowNote Guide PDF that ships with this copy of the app in the
+   * system's PDF viewer (#80). Rejects with a readable message if the guide
+   * isn't installed.
+   */
+  openUserManual(): Promise<void>
   /** Subscribes to sync events; returns the unsubscribe function. */
   onSyncEvent(handler: (event: SyncEvent) => void): () => void
   /**
