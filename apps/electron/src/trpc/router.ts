@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { initTRPC } from '@trpc/server'
 import { observable } from '@trpc/server/observable'
 import type { ButtonLayout, ButtonTheme, ExportResult, Folder, MarkdownExportRequest, PdfExportRequest, Segment } from '@flownote/ipc-adapter'
+import type { AppPlatform } from '../appInfo'
 import type { SidecarSupervisor } from '../sidecarSupervisor'
 
 export interface Context {
@@ -26,6 +27,8 @@ export interface Context {
   printHtmlToPdf: (html: string, path: string) => Promise<void>
   /** `shell.showItemInFolder` (main.ts). */
   revealInFolder: (path: string) => void
+  /** The running app's version (`app.getVersion()`) and OS, for Help ▸ About (#79). */
+  appInfo: () => { version: string; platform: AppPlatform }
   /** The calling window, for the frameless title bar (packages/frontend/src/layout/TitleBar.tsx). */
   window: {
     /** True when the native frame is hidden and the renderer must draw the buttons. */
@@ -76,6 +79,8 @@ export const appRouter = t.router({
     theme: ctx.window.frameless ? ctx.window.buttonTheme() : null,
   })),
   windowIsMaximized: t.procedure.query(({ ctx }) => ctx.window.isMaximized()),
+  // Help ▸ About FlowNote (#79) — main-process only, like windowChrome.
+  appInfo: t.procedure.query(({ ctx }) => ctx.appInfo()),
   windowMinimize: t.procedure.mutation(({ ctx }) => ctx.window.minimize()),
   windowToggleMaximize: t.procedure.mutation(({ ctx }) => ctx.window.toggleMaximize()),
   windowClose: t.procedure.mutation(({ ctx }) => ctx.window.close()),

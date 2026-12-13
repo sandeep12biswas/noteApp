@@ -4,6 +4,7 @@
 // whose preload script exposes that router to the renderer.
 import { createIPCHandler } from 'electron-trpc/main'
 import { app, BrowserWindow, dialog, net, protocol, shell } from 'electron'
+import { appPlatform } from './appInfo'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -169,6 +170,7 @@ function createWindow(sidecar: SidecarSupervisor): void {
       },
       printHtmlToPdf,
       revealInFolder: (path) => shell.showItemInFolder(path),
+      appInfo: () => ({ version: app.getVersion(), platform: appPlatform(process.platform) }),
       window: {
         frameless: FRAMELESS,
         rounded: ROUNDED_WINDOW,

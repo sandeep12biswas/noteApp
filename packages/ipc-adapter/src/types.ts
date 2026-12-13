@@ -315,6 +315,8 @@ export interface IPCAdapter {
   exportPdf(request: PdfExportRequest): Promise<ExportResult>
   /** Shows `path` in the system file manager. */
   revealInFolder(path: string): Promise<void>
+  /** The running app's version and OS, for Help ▸ About FlowNote (#79). */
+  getAppInfo(): Promise<AppInfo>
   /** Subscribes to sync events; returns the unsubscribe function. */
   onSyncEvent(handler: (event: SyncEvent) => void): () => void
   /**
@@ -339,4 +341,18 @@ export interface IPCAdapter {
   pluginStorageList(pluginId: string): Promise<string[]>
   /** The Content-Security-Policy for a plugin's documents (DESIGN.md §9.3 — enforces `network:fetch`); `origin` is where plugin files are served from. */
   pluginContentSecurityPolicy(pluginId: string, origin: string): Promise<string>
+}
+
+/** The OS FlowNote is running on, as Help ▸ About shows it. */
+export type AppPlatform = 'linux' | 'windows' | 'macos'
+
+/**
+ * What the running shell reports about itself (#79): the version comes from
+ * Electron's `app.getVersion()` / Tauri's `package_info()`, both stamped
+ * from the root VERSION file at build time, never from a string in the
+ * frontend.
+ */
+export interface AppInfo {
+  version: string
+  platform: AppPlatform
 }

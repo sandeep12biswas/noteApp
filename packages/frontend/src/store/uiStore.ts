@@ -14,7 +14,8 @@ import {
   savePanelWidths,
 } from '../lib/panelWidths'
 
-export const RIBBON_TABS = ['Home', 'Insert', 'Draw', 'View'] as const
+// Help (#79) is the app's Help menu: FlowNote has no menu bar, the ribbon is its menu.
+export const RIBBON_TABS = ['Home', 'Insert', 'Draw', 'View', 'Help'] as const
 export type RibbonTab = (typeof RIBBON_TABS)[number]
 
 // DESIGN.md §5.3 View tab "Zoom in/out"; §10 "Zoom corrects AABB

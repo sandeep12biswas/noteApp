@@ -3,6 +3,7 @@ import { ipcLink } from 'electron-trpc/renderer'
 import { pushIterator } from './pushIterator'
 import type { ButtonLayout, ButtonTheme } from './windowChrome'
 import type {
+  AppInfo,
   ExportResult,
   MarkdownExportRequest,
   PdfExportRequest,
@@ -79,6 +80,7 @@ interface ElectronRouter {
   exportMarkdown: { mutate: (request: MarkdownExportRequest) => Promise<ExportResult> }
   exportPdf: { mutate: (request: PdfExportRequest) => Promise<ExportResult> }
   revealInFolder: { mutate: (path: string) => Promise<void> }
+  appInfo: { query: () => Promise<AppInfo> }
   syncSignIn: { mutate: (target: SyncCloudTarget) => Promise<SyncStatus> }
   syncCancelSignIn: { mutate: () => Promise<SyncStatus> }
   syncNow: { mutate: () => Promise<SyncStatus> }
@@ -266,6 +268,10 @@ export class ElectronIPCAdapter implements IPCAdapter {
 
   async revealInFolder(path: string): Promise<void> {
     await getClient().revealInFolder.mutate(path)
+  }
+
+  async getAppInfo(): Promise<AppInfo> {
+    return getClient().appInfo.query()
   }
 
   async signInSync(target: SyncCloudTarget): Promise<SyncStatus> {
