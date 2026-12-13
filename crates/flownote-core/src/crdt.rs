@@ -3,8 +3,10 @@
 //! per device). SQLite stays the source of truth the UI and search read;
 //! these documents exist only so devices can merge each other's edits.
 //!
-//! Two kinds of document:
+//! Three kinds of document:
 //! - `notebook` — `folders`, `pages` and `dictionary` maps;
+//! - `templates` — the `tableTemplates` map (issue #58), keyed by the
+//!   template's lower-cased name;
 //! - `page:<page id>` — that page's `segments` and `attachments` maps, plus
 //!   its `ink` (one value: the page's ink layer as a data URL).
 //!
@@ -29,6 +31,11 @@ use std::collections::BTreeMap;
 use crate::store::{in_transaction, now_ms};
 
 pub const NOTEBOOK_DOC: &str = "notebook";
+/// Table templates (#38), app-wide like the dictionary but in a document of
+/// their own (#58): FlowNote versions that predate it refuse an unknown
+/// document instead of silently dropping it, so their sync pauses until
+/// they're updated rather than losing templates.
+pub const TEMPLATES_DOC: &str = "templates";
 pub(crate) const PAGE_DOC_PREFIX: &str = "page:";
 
 pub fn page_doc_id(page_id: &str) -> String {
@@ -37,6 +44,7 @@ pub fn page_doc_id(page_id: &str) -> String {
 
 const NOTEBOOK_COLLECTIONS: &[&str] = &["folders", "pages", "dictionary"];
 const PAGE_COLLECTIONS: &[&str] = &["segments", "attachments"];
+pub(crate) const TEMPLATE_COLLECTIONS: &[&str] = &["tableTemplates"];
 
 /// One record's synced fields.
 pub(crate) type Fields = Vec<(&'static str, ScalarValue)>;
@@ -54,11 +62,17 @@ pub(crate) fn err(e: impl std::fmt::Display) -> String {
 /// hide one device's records behind the other's.
 pub(crate) fn genesis(doc_id: &str) -> Result<AutoCommit, String> {
     let mut doc = AutoCommit::new().with_actor(ActorId::from([0u8; 16]));
-    let collections = if doc_id == NOTEBOOK_DOC { NOTEBOOK_COLLECTIONS } else { PAGE_COLLECTIONS };
+    let is_page = doc_id.starts_with(PAGE_DOC_PREFIX);
+    let collections = match doc_id {
+        NOTEBOOK_DOC => NOTEBOOK_COLLECTIONS,
+        TEMPLATES_DOC => TEMPLATE_COLLECTIONS,
+        _ if is_page => PAGE_COLLECTIONS,
+        _ => return Err(format!("unknown sync document `{doc_id}`")),
+    };
     for name in collections {
         doc.put_object(ROOT, *name, ObjType::Map).map_err(err)?;
     }
-    if doc_id != NOTEBOOK_DOC {
+    if is_page {
         doc.put(ROOT, "ink", ScalarValue::Null).map_err(err)?;
     }
     doc.commit_with(CommitOptions::default().with_time(0));
@@ -143,6 +157,29 @@ pub(crate) fn notebook_state(conn: &Connection) -> Result<Vec<(&'static str, Col
     })?;
     let dictionary = collect(conn, "SELECT word FROM dictionary_words", &[], |row| Ok((row.get(0)?, vec![])))?;
     Ok(vec![("folders", folders), ("pages", pages), ("dictionary", dictionary)])
+}
+
+/// The record key of a table template: its name lower-cased the way the
+/// table's `COLLATE NOCASE` primary key compares names (ASCII letters only),
+/// so "Budget" saved on one device and "budget" on another are one record.
+pub(crate) fn template_key(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+/// The table templates as the `tableTemplates` collection. Timestamps aren't
+/// synced (each device keeps its own).
+pub(crate) fn templates_state(conn: &Connection) -> Result<Collection, String> {
+    collect(conn, "SELECT name, table_json, includes_contents FROM table_templates", &[], |row| {
+        let name: String = row.get(0)?;
+        Ok((
+            template_key(&name),
+            vec![
+                ("name", ScalarValue::from(name)),
+                ("tableJson", ScalarValue::from(row.get::<_, String>(1)?)),
+                ("includesContents", ScalarValue::Int(if row.get::<_, i64>(2)? != 0 { 1 } else { 0 })),
+            ],
+        ))
+    })
 }
 
 /// The page's collections, and its ink — `None` when the page itself no
@@ -268,6 +305,9 @@ pub fn reconcile(conn: &Connection, doc_id: &str) -> Result<bool, String> {
             for (name, desired) in notebook_state(conn)? {
                 reconcile_collection(&mut doc, name, &desired)?;
             }
+        } else if doc_id == TEMPLATES_DOC {
+            // A rename is the old key flagged `deleted` and the new one added.
+            reconcile_collection(&mut doc, "tableTemplates", &templates_state(conn)?)?;
         } else if let Some(page_id) = doc_id.strip_prefix(PAGE_DOC_PREFIX) {
             let (collections, ink) = page_state(conn, page_id)?;
             // No page row means its segments are gone too — but that only
@@ -326,13 +366,14 @@ pub fn reconcile_dirty(conn: &Connection) -> Result<Vec<String>, String> {
 }
 
 /// First-time setup: builds the documents for everything already in the
-/// database (the notebook and every page), then reconciles them.
+/// database (the notebook, the table templates and every page), then
+/// reconciles them.
 pub fn bootstrap(conn: &Connection) -> Result<Vec<String>, String> {
     let now = now_ms();
     conn.execute(
         "INSERT OR IGNORE INTO sync_outbox (doc_id, queued_at)
-         SELECT ?1, ?2 UNION ALL SELECT 'page:' || id, ?2 FROM pages",
-        rusqlite::params![NOTEBOOK_DOC, now],
+         SELECT ?1, ?2 UNION ALL SELECT ?3, ?2 UNION ALL SELECT 'page:' || id, ?2 FROM pages",
+        rusqlite::params![NOTEBOOK_DOC, now, TEMPLATES_DOC],
     )
     .map_err(err)?;
     reconcile_dirty(conn)
@@ -566,5 +607,123 @@ mod tests {
         doc_a.merge(&mut doc_b).unwrap();
         let ids: Vec<String> = live_records(&doc_a, "segments").unwrap().into_keys().collect();
         assert_eq!(ids, ["sa", "sb"]);
+    }
+
+    // ---- #48: the `templates` document ----
+
+    fn save_template(conn: &Connection, name: &str, table: Value, includes_contents: bool) {
+        store::save_table_template(conn, &json!({ "name": name, "table": table, "includesContents": includes_contents })).unwrap();
+    }
+
+    fn templates(conn: &Connection) -> BTreeMap<String, Value> {
+        live_records(&doc(conn, TEMPLATES_DOC), "tableTemplates").unwrap()
+    }
+
+    // #48 AC2: every device starts the templates document identically, with
+    // only its own collection (no `ink`, no notebook maps).
+    #[test]
+    fn templates_genesis_is_identical_everywhere_and_has_only_its_collection() {
+        let mut a = genesis(TEMPLATES_DOC).unwrap();
+        let mut b = genesis(TEMPLATES_DOC).unwrap();
+        assert_eq!(a.save(), b.save());
+        assert_eq!(a.keys(ROOT).collect::<Vec<_>>(), ["tableTemplates"]);
+        assert_eq!(genesis(NOTEBOOK_DOC).unwrap().keys(ROOT).collect::<Vec<_>>(), ["dictionary", "folders", "pages"]);
+        assert_eq!(genesis("page:p1").unwrap().keys(ROOT).collect::<Vec<_>>(), ["attachments", "ink", "segments"]);
+        assert!(genesis("mystery").is_err());
+    }
+
+    // #48 AC3, AC5: bootstrap mirrors the templates, keyed by lower-cased name.
+    #[test]
+    fn bootstrap_mirrors_the_table_templates() {
+        let conn = db::open_in_memory().unwrap();
+        seed(&conn);
+        save_template(&conn, "Budget Q3", json!({ "type": "table" }), true);
+        conn.execute("DELETE FROM sync_outbox", []).unwrap(); // bootstrap must not rely on the triggers
+
+        let changed = bootstrap(&conn).unwrap();
+        assert_eq!(changed, ["notebook", "page:p1", "page:p2", "templates"]);
+        let table_json: String = conn.query_row("SELECT table_json FROM table_templates", [], |r| r.get(0)).unwrap();
+        assert_eq!(
+            templates(&conn),
+            BTreeMap::from([(
+                "budget q3".to_string(),
+                json!({ "name": "Budget Q3", "tableJson": table_json, "includesContents": 1 })
+            )])
+        );
+    }
+
+    // #48 AC5: no templates, no templates document.
+    #[test]
+    fn bootstrap_without_templates_saves_no_templates_document() {
+        let conn = db::open_in_memory().unwrap();
+        seed(&conn);
+        bootstrap(&conn).unwrap();
+        assert!(load_doc(&conn, TEMPLATES_DOC).unwrap().is_none());
+    }
+
+    // #48 AC4: edits, renames and deletes are recorded; a rename is a delete
+    // of the old key plus a new record.
+    #[test]
+    fn reconcile_records_template_edits_renames_and_deletes() {
+        let conn = db::open_in_memory().unwrap();
+        save_template(&conn, "Budget", json!({ "type": "table", "rows": 1 }), false);
+        assert_eq!(outbox(&conn), ["templates"]);
+        assert!(reconcile(&conn, TEMPLATES_DOC).unwrap());
+        assert!(outbox(&conn).is_empty());
+
+        // Saving it unchanged records nothing.
+        let heads = doc(&conn, TEMPLATES_DOC).get_heads();
+        save_template(&conn, "Budget", json!({ "type": "table", "rows": 1 }), false);
+        assert!(!reconcile(&conn, TEMPLATES_DOC).unwrap());
+        assert_eq!(doc(&conn, TEMPLATES_DOC).get_heads(), heads);
+
+        // An edit rewrites only the changed fields.
+        save_template(&conn, "Budget", json!({ "type": "table", "rows": 2 }), true);
+        assert!(reconcile(&conn, TEMPLATES_DOC).unwrap());
+        let mut d = doc(&conn, TEMPLATES_DOC);
+        assert_eq!(d.get_changes(&heads)[0].len(), 2, "tableJson and includesContents only");
+        assert_eq!(templates(&conn)["budget"]["includesContents"], json!(1));
+
+        // Rename.
+        store::rename_table_template(&conn, "Budget", "Costs").unwrap();
+        reconcile_dirty(&conn).unwrap();
+        let d = doc(&conn, TEMPLATES_DOC);
+        assert_eq!(templates(&conn).keys().collect::<Vec<_>>(), ["costs"]);
+        let coll = collection_obj(&d, "tableTemplates").unwrap();
+        let old = record_obj(&d, &coll, "budget").unwrap().expect("old record kept");
+        assert_eq!(scalar_at(&d, &old, "deleted").unwrap(), Some(true.into()));
+
+        // Delete: flagged, last content kept.
+        store::delete_table_template(&conn, "Costs").unwrap();
+        reconcile_dirty(&conn).unwrap();
+        assert!(templates(&conn).is_empty());
+        let d = doc(&conn, TEMPLATES_DOC);
+        let coll = collection_obj(&d, "tableTemplates").unwrap();
+        let costs = record_obj(&d, &coll, "costs").unwrap().unwrap();
+        assert_eq!(scalar_at(&d, &costs, "deleted").unwrap(), Some(true.into()));
+        assert_eq!(scalar_at(&d, &costs, "name").unwrap(), Some("Costs".into()));
+    }
+
+    // #48 AC3: "Budget" on one device and "budget" on another are one record.
+    #[test]
+    fn templates_differing_only_in_case_are_one_record_across_devices() {
+        let a = db::open_in_memory().unwrap();
+        let b = db::open_in_memory().unwrap();
+        save_template(&a, "Budget", json!({ "type": "table", "from": "a" }), false);
+        save_template(&b, "budget", json!({ "type": "table", "from": "b" }), false);
+        bootstrap(&a).unwrap();
+        bootstrap(&b).unwrap();
+        let mut doc_a = doc(&a, TEMPLATES_DOC);
+        let mut doc_b = doc(&b, TEMPLATES_DOC);
+        doc_a.merge(&mut doc_b).unwrap();
+        let merged = live_records(&doc_a, "tableTemplates").unwrap();
+        assert_eq!(merged.keys().collect::<Vec<_>>(), ["budget"]);
+        assert!(["Budget", "budget"].contains(&merged["budget"]["name"].as_str().unwrap()));
+    }
+
+    #[test]
+    fn template_key_folds_ascii_case_only_like_nocase() {
+        assert_eq!(template_key("Q3 Budget"), "q3 budget");
+        assert_eq!(template_key("Ärger"), "Ärger"); // NOCASE folds ASCII only
     }
 }
