@@ -68,6 +68,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { version: 12, name: "sync_compaction", sql: include_str!("../migrations/V12__sync_compaction.sql") },
     Migration { version: 13, name: "table_templates", sql: include_str!("../migrations/V13__table_templates.sql") },
     Migration { version: 14, name: "sync_templates", sql: include_str!("../migrations/V14__sync_templates.sql") },
+    Migration { version: 15, name: "sync_blob_orphans", sql: include_str!("../migrations/V15__sync_blob_orphans.sql") },
 ];
 
 /// Applies every migration in `MIGRATIONS` newer than the connection's
@@ -142,7 +143,7 @@ mod tests {
         let applied: i64 = conn
             .query_row("SELECT MAX(version) FROM _migrations", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(applied, 14);
+        assert_eq!(applied, 15);
     }
 
     #[test]
@@ -221,5 +222,27 @@ mod tests {
         migrate_to(&mut conn, 13);
         run(&mut conn).unwrap();
         assert!(queued(&conn).is_empty());
+    }
+
+    // #52 AC1, AC2: the orphan table and the last-check column.
+    #[test]
+    fn v15_adds_blob_orphans_and_the_last_check_time() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_to(&mut conn, 14);
+        run(&mut conn).unwrap();
+        conn.execute("INSERT INTO sync_blob_orphans (sha256, since) VALUES ('abc', 5)", []).unwrap();
+        assert!(conn.execute("INSERT INTO sync_blob_orphans (sha256, since) VALUES ('abc', 6)", []).is_err(), "one row per blob");
+        assert!(conn.execute("INSERT INTO sync_blob_orphans (sha256) VALUES ('def')", []).is_err(), "since is required");
+        let columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('sync_settings')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(columns.iter().any(|c| c == "blobs_gc_at"), "{columns:?}");
+        crate::crdt::device_id(&conn).unwrap(); // creates this device's settings row
+        let gc_at: Option<i64> = conn.query_row("SELECT blobs_gc_at FROM sync_settings WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(gc_at, None, "never checked yet");
     }
 }
