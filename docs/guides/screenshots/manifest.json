@@ -1,5 +1,5 @@
 {
-  "captured": "2026-12-13T10:00:13.180Z",
+  "captured": "2026-12-13T10:47:26.294Z",
   "results": [
     {
       "name": "01-first-launch",
@@ -163,6 +163,14 @@
     },
     {
       "name": "40-export-menu",
+      "ok": true
+    },
+    {
+      "name": "41-help-tab",
+      "ok": true
+    },
+    {
+      "name": "42-about-dialog",
       "ok": true
     },
     {

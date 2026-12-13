@@ -29,6 +29,8 @@ export interface Context {
   revealInFolder: (path: string) => void
   /** The running app's version (`app.getVersion()`) and OS, for Help ▸ About (#79). */
   appInfo: () => { version: string; platform: AppPlatform }
+  /** Opens the bundled FlowNote Guide PDF (main.ts, #80); rejects with a readable message if it's missing. */
+  openUserManual: () => Promise<void>
   /** The calling window, for the frameless title bar (packages/frontend/src/layout/TitleBar.tsx). */
   window: {
     /** True when the native frame is hidden and the renderer must draw the buttons. */
@@ -81,6 +83,8 @@ export const appRouter = t.router({
   windowIsMaximized: t.procedure.query(({ ctx }) => ctx.window.isMaximized()),
   // Help ▸ About FlowNote (#79) — main-process only, like windowChrome.
   appInfo: t.procedure.query(({ ctx }) => ctx.appInfo()),
+  // Help ▸ User manual (#80) — main-process only.
+  openUserManual: t.procedure.mutation(({ ctx }) => ctx.openUserManual()),
   windowMinimize: t.procedure.mutation(({ ctx }) => ctx.window.minimize()),
   windowToggleMaximize: t.procedure.mutation(({ ctx }) => ctx.window.toggleMaximize()),
   windowClose: t.procedure.mutation(({ ctx }) => ctx.window.close()),

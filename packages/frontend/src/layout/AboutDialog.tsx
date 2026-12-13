@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AppInfo, AppPlatform } from '@flownote/ipc-adapter'
 import iconUrl from '../assets/flownote-icon.svg'
+import { useOpenUserManual } from '../lib/userManual'
 import { getIPCAdapter } from '../store/notebookStore'
 
 const PLATFORM_NAMES: Record<AppPlatform, string> = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
@@ -19,6 +20,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' })
   const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
+  const manual = useOpenUserManual()
 
   useEffect(() => {
     closeRef.current?.focus()
@@ -79,6 +81,18 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
           )}
         </div>
         <p className="text-xs text-gray-500 dark:text-gray-400">A canvas note-taking app: click anywhere on the page and start writing.</p>
+        <button
+          type="button"
+          onClick={() => void manual.open()}
+          className="text-xs font-medium text-lavender-700 underline underline-offset-2 hover:text-lavender-800 dark:text-lavender-300 dark:hover:text-lavender-200"
+        >
+          User manual
+        </button>
+        {manual.error && (
+          <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+            {manual.error}
+          </p>
+        )}
         <div className="mt-1 flex items-center gap-2">
           <button
             type="button"

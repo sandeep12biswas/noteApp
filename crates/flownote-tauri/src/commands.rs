@@ -522,6 +522,42 @@ pub fn app_info(app: tauri::AppHandle) -> AppInfoDto {
     app_info_from(&app.package_info().version.to_string(), std::env::consts::OS)
 }
 
+/// The message Help ▸ User manual shows when there's no guide to open (#80);
+/// the same text as the Electron shell's `USER_MANUAL_MISSING`.
+pub const USER_MANUAL_MISSING: &str = "The user manual isn't installed with this copy of FlowNote.";
+
+/// Where the FlowNote Guide shipped with this copy of the app is (#80):
+/// tauri.conf.json's `bundle.resources` puts it in `<resource dir>/docs/`.
+/// `fallback` (the repo's `docs/`, debug builds only) covers a dev build run
+/// before the resource was copied. `None` if neither exists.
+fn user_manual_path(
+    resource_dir: Option<std::path::PathBuf>,
+    fallback: Option<std::path::PathBuf>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    resource_dir
+        .map(|dir| dir.join("docs").join("FlowNote-Guide.pdf"))
+        .into_iter()
+        .chain(fallback)
+        .find(|p| exists(p))
+}
+
+/// Help ▸ User manual (#80): opens the bundled FlowNote Guide PDF with the
+/// system's default viewer.
+#[tauri::command]
+#[specta::specta]
+pub fn open_user_manual(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let fallback = if cfg!(debug_assertions) {
+        // crates/flownote-tauri -> repo root -> docs/
+        Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("docs").join("FlowNote-Guide.pdf"))
+    } else {
+        None
+    };
+    let path = user_manual_path(app.path().resource_dir().ok(), fallback, |p| p.is_file()).ok_or_else(|| USER_MANUAL_MISSING.to_string())?;
+    open::that_detached(&path).map_err(|e| format!("Couldn't open the user manual: {e}"))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn set_page_mode(state: State<AppState>, page_id: String, mode: String) -> Result<(), String> {
@@ -829,6 +865,27 @@ mod tests {
         assert_eq!(super::app_info_from("2.3.4", "macos").platform, "macos");
         assert_eq!(super::app_info_from("2.3.4", "linux").platform, "linux");
         assert_eq!(super::app_info_from("2.3.4", "freebsd").platform, "linux");
+    }
+
+    // #80 AC3/AC4: the bundled guide is found in the resource dir; otherwise
+    // the dev fallback; otherwise nothing (the caller reports it missing).
+    #[test]
+    fn user_manual_path_prefers_the_bundled_guide() {
+        use std::path::{Path, PathBuf};
+        let res = PathBuf::from("/install/FlowNote");
+        let bundled = res.join("docs").join("FlowNote-Guide.pdf");
+        let dev = PathBuf::from("/repo/docs/FlowNote-Guide.pdf");
+
+        let both = |_: &Path| true;
+        assert_eq!(super::user_manual_path(Some(res.clone()), Some(dev.clone()), both), Some(bundled.clone()));
+
+        let only_dev = |p: &Path| p == dev.as_path();
+        assert_eq!(super::user_manual_path(Some(res.clone()), Some(dev.clone()), only_dev), Some(dev.clone()));
+
+        let none = |_: &Path| false;
+        assert_eq!(super::user_manual_path(Some(res.clone()), Some(dev.clone()), none), None);
+        assert_eq!(super::user_manual_path(None, None, both), None);
+        assert_eq!(super::user_manual_path(Some(res), None, |p: &Path| p == bundled.as_path()), Some(bundled));
     }
 
     use super::*;

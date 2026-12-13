@@ -163,6 +163,18 @@ async revealInFolder(path: string) : Promise<Result<null, string>> {
 async appInfo() : Promise<AppInfoDto> {
     return await TAURI_INVOKE("app_info");
 },
+/**
+ * Help ▸ User manual (#80): opens the bundled FlowNote Guide PDF with the
+ * system's default viewer.
+ */
+async openUserManual() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_user_manual") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async setPageMode(pageId: string, mode: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_page_mode", { pageId, mode }) };

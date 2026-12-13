@@ -239,3 +239,20 @@ describe('TauriIPCAdapter.getAppInfo', () => {
     await expect(new TauriIPCAdapter().getAppInfo()).resolves.toEqual({ version: '1.0.0', platform: 'windows' })
   })
 })
+
+// #80 AC3/AC4: User manual goes through the shell's open_user_manual command.
+describe('TauriIPCAdapter.openUserManual', () => {
+  it('resolves when the shell opened the guide', async () => {
+    const { commands } = await import('./generated/tauri-bindings')
+    const { TauriIPCAdapter } = await import('./tauri')
+    vi.mocked(commands.openUserManual).mockResolvedValue({ status: 'ok', data: null })
+    await expect(new TauriIPCAdapter().openUserManual()).resolves.toBeUndefined()
+  })
+
+  it("rejects with the shell's message when the guide is missing", async () => {
+    const { commands } = await import('./generated/tauri-bindings')
+    const { TauriIPCAdapter } = await import('./tauri')
+    vi.mocked(commands.openUserManual).mockResolvedValue({ status: 'error', error: "The user manual isn't installed with this copy of FlowNote." })
+    await expect(new TauriIPCAdapter().openUserManual()).rejects.toThrow("The user manual isn't installed")
+  })
+})

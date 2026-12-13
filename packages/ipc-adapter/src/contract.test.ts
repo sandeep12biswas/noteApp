@@ -245,4 +245,10 @@ describe.each(adapters)('$name (IPCAdapter contract)', ({ create }) => {
     const adapter = create()
     await expect(adapter.getAppInfo()).rejects.toThrow()
   })
+
+  // #80: outside a real shell there is no guide to open.
+  it('openUserManual rejects', async () => {
+    const adapter = create()
+    await expect(adapter.openUserManual()).rejects.toThrow()
+  })
 })

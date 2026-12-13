@@ -16,7 +16,7 @@ pub use commands::{
     sync_now, sync_sign_in, sync_status, uninstall_plugin, AppState, AttachmentDto, AttachmentWithPathDto,
     FolderDto, FolderInput, PageDto, PageInput, SearchResultDto, SegmentDto, SegmentInput,
     list_table_templates, save_table_template, rename_table_template, delete_table_template, TableTemplateDto, TableTemplateInput,
-    export_markdown, reveal_in_folder, ExportFileDto, app_info, AppInfoDto,
+    export_markdown, reveal_in_folder, ExportFileDto, app_info, AppInfoDto, open_user_manual,
 };
 
 /// Builds the `tauri-specta` builder wiring every command above. Consumed by
@@ -45,6 +45,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         export_markdown,
         reveal_in_folder,
         app_info,
+        open_user_manual,
         set_page_mode,
         set_page_background,
         save_ink_layer,
