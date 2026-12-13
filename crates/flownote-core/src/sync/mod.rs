@@ -33,6 +33,11 @@
 //!    its documents, checks it reads back, and deletes its own change files
 //!    that the snapshot covers and every recently active device has applied.
 //!    A device that is behind, or new, starts from the snapshot instead.
+//! 7. **cleans up attachment files** (at most daily, #59): a blob that no
+//!    live attachment record and no local attachment row refers to is
+//!    noted, and deleted from the cloud once it has stayed unreferenced for
+//!    the grace period (30 days). A device that still has the file uploads
+//!    it again if the attachment comes back (step 4).
 
 #[cfg(test)]
 mod fake_clouds;
@@ -198,9 +203,11 @@ pub fn connect_vault(conn: &Connection, target: &dyn SyncTarget, passphrase: &st
 /// vault, which its own log must now carry. Local notes are untouched.
 fn reset_for_new_vault(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
-        "UPDATE sync_settings SET upload_seq = 0, last_sync_at = NULL, snapshot_seq = 0, compacted_at = NULL WHERE id = 1;
+        "UPDATE sync_settings SET upload_seq = 0, last_sync_at = NULL, snapshot_seq = 0, compacted_at = NULL,
+           blobs_gc_at = NULL WHERE id = 1;
          DELETE FROM sync_peers;
          DELETE FROM sync_quarantine;
+         DELETE FROM sync_blob_orphans;
          UPDATE crdt_docs SET synced_heads = '[]';",
     )
     .map_err(err)?;
@@ -258,6 +265,26 @@ pub struct SyncOptions {
     pub announce: bool,
     /// When to compact this device's own log; `None` never does.
     pub compact: Option<CompactRules>,
+    /// When to delete unreferenced attachment files; `None` never does.
+    pub gc_blobs: Option<BlobGcRules>,
+}
+
+/// When unreferenced attachment files (`blobs/`) are deleted (#59).
+#[derive(Debug, Clone)]
+pub struct BlobGcRules {
+    /// How long a blob must stay unreferenced, as seen by this device,
+    /// before it's deleted: long enough for an attachment that comes back
+    /// (undo, another device's edit beating the delete, a device that was
+    /// offline) to be seen first.
+    pub grace_ms: i64,
+    /// How often to look.
+    pub every_ms: i64,
+}
+
+impl Default for BlobGcRules {
+    fn default() -> Self {
+        BlobGcRules { grace_ms: 30 * 24 * 60 * 60 * 1000, every_ms: 24 * 60 * 60 * 1000 }
+    }
 }
 
 /// When a device compacts its log (S8).
@@ -319,6 +346,8 @@ pub struct SyncReport {
     pub compacted: usize,
     /// Other devices whose snapshot was applied (they had compacted).
     pub snapshots_applied: Vec<String>,
+    /// Unreferenced attachment files deleted from the cloud.
+    pub blobs_deleted: usize,
 }
 
 // ------------------------------------------------------------------ cycle
@@ -366,6 +395,9 @@ fn run_cycle(conn: &Connection, target: &dyn SyncTarget, key: &VaultKey, options
     }
     if let Some(rules) = &options.compact {
         compact(conn, target, key, &me, rules, &mut report)?;
+    }
+    if let Some(rules) = &options.gc_blobs {
+        gc_blobs(conn, target, rules, &mut report)?;
     }
     Ok(report)
 }
@@ -937,6 +969,89 @@ fn sync_blobs(conn: &Connection, target: &dyn SyncTarget, key: &VaultKey, report
             }
         }
     }
+    Ok(())
+}
+
+/// The sha256 of every attachment still in use: a live `attachments` record
+/// in any page document, or a local attachment row (which also covers ones
+/// not pushed yet).
+fn live_attachment_shas(conn: &Connection) -> Result<BTreeSet<String>, String> {
+    let mut shas: BTreeSet<String> = conn
+        .prepare("SELECT sha256 FROM attachments WHERE sha256 IS NOT NULL")
+        .map_err(err)?
+        .query_map([], |r| r.get(0))
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    let page_docs: Vec<String> = conn
+        .prepare("SELECT doc_id FROM crdt_docs WHERE doc_id LIKE 'page:%'")
+        .map_err(err)?
+        .query_map([], |r| r.get(0))
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    for doc_id in page_docs {
+        let Some(doc) = crdt::load_doc(conn, &doc_id)? else { continue };
+        for record in crdt::live_records(&doc, "attachments")?.values() {
+            if let Some(sha) = record["sha256"].as_str() {
+                shas.insert(sha.to_string());
+            }
+        }
+    }
+    Ok(shas)
+}
+
+/// Step 7: deletes attachment files nothing has referred to for
+/// `grace_ms`. Every device does this independently; two deleting one blob
+/// is fine (deletes are idempotent, #55). A delete that fails is retried on
+/// the next run rather than failing the cycle.
+fn gc_blobs(conn: &Connection, target: &dyn SyncTarget, rules: &BlobGcRules, report: &mut SyncReport) -> Result<(), String> {
+    let now = now_ms();
+    let last: Option<i64> = conn.query_row("SELECT blobs_gc_at FROM sync_settings WHERE id = 1", [], |r| r.get(0)).map_err(err)?;
+    if last.is_some_and(|t| now - t < rules.every_ms) {
+        return Ok(());
+    }
+    let remote: BTreeSet<String> = target
+        .list("blobs/")?
+        .into_iter()
+        .filter_map(|f| f.path.strip_prefix("blobs/").and_then(|p| p.strip_suffix(".enc")).map(str::to_string))
+        .collect();
+    let referenced = live_attachment_shas(conn)?;
+
+    in_transaction(conn, || {
+        let known: Vec<String> = conn
+            .prepare("SELECT sha256 FROM sync_blob_orphans")
+            .map_err(err)?
+            .query_map([], |r| r.get(0))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        // Referenced again (the timer starts over if it's dropped later), or
+        // already gone from the cloud.
+        for sha in known.iter().filter(|s| referenced.contains(*s) || !remote.contains(*s)) {
+            conn.execute("DELETE FROM sync_blob_orphans WHERE sha256 = ?1", [sha]).map_err(err)?;
+        }
+        for sha in remote.difference(&referenced) {
+            conn.execute("INSERT OR IGNORE INTO sync_blob_orphans (sha256, since) VALUES (?1, ?2)", rusqlite::params![sha, now])
+                .map_err(err)?;
+        }
+        Ok(())
+    })?;
+
+    let due: Vec<String> = conn
+        .prepare("SELECT sha256 FROM sync_blob_orphans WHERE ?1 - since >= ?2 ORDER BY sha256")
+        .map_err(err)?
+        .query_map(rusqlite::params![now, rules.grace_ms], |r| r.get(0))
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
+    for sha in due {
+        if target.delete(&blob_path(&sha)).is_ok() {
+            conn.execute("DELETE FROM sync_blob_orphans WHERE sha256 = ?1", [&sha]).map_err(err)?;
+            report.blobs_deleted += 1;
+        }
+    }
+    conn.execute("UPDATE sync_settings SET blobs_gc_at = ?1 WHERE id = 1", [now]).map_err(err)?;
     Ok(())
 }
 

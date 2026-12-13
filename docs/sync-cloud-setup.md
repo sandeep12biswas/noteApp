@@ -39,6 +39,25 @@ FlowNote sees only the files it created, kept in a **FlowNote** folder at the to
 
 ## What's stored in the cloud
 
+Each device uploads its changes as encrypted bundles of Automerge documents:
+- `notebook` holds the folders, pages and personal dictionary;
+- `templates` holds the table templates, keyed by name ignoring case;
+- `page:<id>` holds one page's segments, attachments list and ink.
+
+Attachment files travel as separate encrypted blobs, named by the hash of their contents (`blobs/<sha256>.enc`), so a file attached twice is stored once.
+
+**Removed attachments leave the cloud after 30 days.**
+- Once a day, each device lists `blobs/` and notes the blobs that nothing uses. A blob is in use if a live attachment in any page document, or an attachment on that device not uploaded yet, refers to it.
+- A blob that stays unused for 30 days, as seen by that device, is deleted.
+- If an attachment comes back within the 30 days (another device's edit beat the delete), its blob is in use again and the count starts over.
+- If it comes back later, any device that still has the file uploads it again.
+- The one case that can lose a file: a device offline for more than 30 days restores an attachment whose file it never downloaded. FlowNote then shows the attachment as missing.
+- Each device keeps its own count (`sync_blob_orphans`), and two devices deleting the same blob is harmless.
+
 Everything except `vault.json` is encrypted on the device with the user's sync passphrase before upload (`flownote_core::crypto`). The provider stores ciphertext and can't read notes. A lost passphrase can't be recovered: the cloud copy is then unreadable, though each device still has its notes.
 
 Sign-in tokens stay in the local database (`sync_settings.oauth_tokens`) and are never sent to the app's UI. Disconnecting removes them.
+
+## Versions across devices
+
+A device refuses a sync document it doesn't know rather than skipping it, so nothing is lost. Sync then stops with an error until that device is updated, and it applies everything once it is. Table templates were added as a new document (`templates`), so **every device must run a FlowNote with template sync** for sync to keep going. Versions without template sync show ``unknown sync document `templates` ``. Later versions show "made by a newer FlowNote — update this device to keep syncing" for any document they don't know.

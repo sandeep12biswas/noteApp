@@ -60,3 +60,37 @@ fn names_the_signed_in_account_and_escapes_query_literals() {
     assert_eq!(t.account().unwrap(), "test@gmail.com");
     assert_eq!(q_literal("it's a\\b"), "'it\\'s a\\\\b'");
 }
+
+// #55: Drive deletes by id after looking the path up. Another device can
+// delete the file in between; the 404 that follows counts as done.
+#[test]
+fn a_file_deleted_elsewhere_between_lookup_and_delete_is_fine() {
+    let (t, state) = target();
+    t.put("blobs/abc.enc", b"x").unwrap();
+    state.lock().unwrap().deleted_elsewhere_first = true;
+    t.delete("blobs/abc.enc").unwrap();
+    assert_eq!(state.lock().unwrap().delete_statuses, [404]);
+    assert_eq!(t.get("blobs/abc.enc").unwrap(), None);
+}
+
+// #55: already gone before the lookup: nothing to delete, no request, Ok.
+#[test]
+fn deleting_a_file_that_is_already_gone_succeeds() {
+    let (t, state) = target();
+    t.put("blobs/abc.enc", b"x").unwrap();
+    t.delete("blobs/abc.enc").unwrap();
+    t.delete("blobs/abc.enc").unwrap();
+    t.delete("blobs/never-there.enc").unwrap();
+    assert_eq!(state.lock().unwrap().delete_statuses, [204]);
+}
+
+// #55: only "not found" is forgiven; a refused delete is still an error.
+#[test]
+fn a_refused_delete_is_an_error() {
+    let (t, state) = target();
+    t.put("blobs/abc.enc", b"x").unwrap();
+    state.lock().unwrap().refuse_deletes = true;
+    let err = t.delete("blobs/abc.enc").unwrap_err();
+    assert!(err.contains("Google Drive"), "{err}");
+    assert_eq!(t.list("blobs/").unwrap().len(), 1);
+}

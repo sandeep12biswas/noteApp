@@ -467,9 +467,17 @@ fn joining_a_new_vault_uploads_everything_including_other_devices_notes() {
     settle(&[&a, &b], &old_cloud);
     assert_eq!(texts(&a.conn, "p2"), ["written on b"]);
 
+    // Cleanup bookkeeping about the old cloud's blobs (#52) mustn't carry over.
+    a.conn.execute("INSERT INTO sync_blob_orphans (sha256, since) VALUES ('old-blob', 1)", []).unwrap();
+    a.conn.execute("UPDATE sync_settings SET blobs_gc_at = 1 WHERE id = 1", []).unwrap();
+
     // A moves to a new, empty cloud; C joins it there. B never does.
     let new_cloud = MemoryTarget::default();
     a.connect(&new_cloud);
+    let orphans: i64 = a.conn.query_row("SELECT COUNT(*) FROM sync_blob_orphans", [], |r| r.get(0)).unwrap();
+    assert_eq!(orphans, 0, "#52 AC3: the old vault's orphans are forgotten");
+    let gc_at: Option<i64> = a.conn.query_row("SELECT blobs_gc_at FROM sync_settings", [], |r| r.get(0)).unwrap();
+    assert_eq!(gc_at, None);
     let seq: i64 = a.conn.query_row("SELECT upload_seq FROM sync_settings", [], |r| r.get(0)).unwrap();
     assert_eq!(seq, 0, "new vault: numbering starts again");
     let peers: i64 = a.conn.query_row("SELECT COUNT(*) FROM sync_peers", [], |r| r.get(0)).unwrap();
@@ -810,4 +818,422 @@ fn a_rename_reaches_a_device_that_pulls_in_the_middle_of_the_upload() {
     // it never re-reads B's info for a change it has already applied.
     a.sync(&memory);
     assert_eq!(peer_names(&a.conn), ["Work phone"]);
+}
+
+// ---- Table templates (#58, tests: #51) ----
+
+fn save_template(conn: &Connection, name: &str, cols: i64) {
+    let table = json!({ "type": "table", "attrs": { "cols": cols } });
+    store::save_table_template(conn, &json!({ "name": name, "table": table, "includesContents": true })).unwrap();
+}
+
+/// (name, cols) of every template on this device.
+fn templates(conn: &Connection) -> Vec<(String, i64)> {
+    store::list_table_templates(conn)
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap().to_string(), t["table"]["attrs"]["cols"].as_i64().unwrap()))
+        .collect()
+}
+
+fn two_synced_devices(cloud: &dyn SyncTarget) -> (Device, Device) {
+    let (mut a, mut b) = (Device::new("a"), Device::new("b"));
+    notebook(&a.conn);
+    a.connect(cloud);
+    b.connect(cloud);
+    settle(&[&a, &b], cloud);
+    (a, b)
+}
+
+// #51 AC1-AC3: save on A → on B; rename on B → on A, old name gone; delete → gone everywhere.
+#[test]
+fn table_templates_sync_saves_renames_and_deletes() {
+    let cloud = MemoryTarget::default();
+    let (a, b) = two_synced_devices(&cloud);
+
+    save_template(&a.conn, "Budget", 3);
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&b.conn), [("Budget".to_string(), 3)]);
+
+    store::rename_table_template(&b.conn, "Budget", "Costs").unwrap();
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&a.conn), [("Costs".to_string(), 3)], "renamed, and no `Budget` left behind");
+
+    save_template(&a.conn, "Costs", 5); // an edit travels too
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&b.conn), [("Costs".to_string(), 5)]);
+
+    store::delete_table_template(&a.conn, "Costs").unwrap();
+    settle(&[&a, &b], &cloud);
+    assert!(templates(&a.conn).is_empty());
+    assert!(templates(&b.conn).is_empty());
+    assert_eq!(dump(&a.conn), dump(&b.conn));
+}
+
+// #51 AC4: names differing only in case are one template once settled.
+#[test]
+fn templates_named_alike_on_two_devices_settle_to_one() {
+    let cloud = MemoryTarget::default();
+    let (a, b) = two_synced_devices(&cloud);
+    save_template(&a.conn, "Budget", 3);
+    save_template(&b.conn, "budget", 4);
+    settle(&[&a, &b], &cloud);
+    let (on_a, on_b) = (templates(&a.conn), templates(&b.conn));
+    assert_eq!(on_a, on_b);
+    assert_eq!(on_a.len(), 1, "{on_a:?}");
+    assert!(["Budget", "budget"].contains(&on_a[0].0.as_str()));
+    assert_eq!(dump(&a.conn), dump(&b.conn));
+}
+
+// #51 AC4 (first sync): both devices had a same-named template before sync was on.
+#[test]
+fn templates_already_on_both_devices_settle_to_one_on_first_sync() {
+    let cloud = MemoryTarget::default();
+    let (mut a, mut b) = (Device::new("a"), Device::new("b"));
+    save_template(&a.conn, "Budget", 3);
+    save_template(&b.conn, "BUDGET", 4);
+    for d in [&a, &b] {
+        d.conn.execute("DELETE FROM sync_outbox", []).unwrap(); // left to bootstrap
+    }
+    a.connect(&cloud);
+    b.connect(&cloud);
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&a.conn), templates(&b.conn));
+    assert_eq!(templates(&a.conn).len(), 1);
+}
+
+// #51 AC5: a device that synced before V14 never bootstraps again; V14's
+// queue statement is what uploads the templates it already had.
+#[test]
+fn a_device_that_synced_before_v14_uploads_its_existing_templates() {
+    let cloud = MemoryTarget::default();
+    let (a, b) = two_synced_devices(&cloud);
+    // Before V14 there were no template triggers: saving queued nothing.
+    save_template(&a.conn, "Budget", 3);
+    a.conn.execute("DELETE FROM sync_outbox", []).unwrap();
+    settle(&[&a, &b], &cloud);
+    assert!(templates(&b.conn).is_empty(), "nothing queued, nothing sent");
+
+    // The upgrade: V14's last statement.
+    let v14 = include_str!("../../migrations/V14__sync_templates.sql");
+    let queue = &v14[v14.rfind("INSERT OR IGNORE INTO sync_outbox").unwrap()..];
+    assert_eq!(a.conn.execute(queue, []).unwrap(), 1);
+    settle(&[&a, &b], &cloud);
+    assert_eq!(templates(&b.conn), [("Budget".to_string(), 3)]);
+    assert_eq!(dump(&a.conn), dump(&b.conn));
+}
+
+// #51: a device with no templates queues nothing on upgrade, so it uploads nothing new.
+#[test]
+fn upgrading_a_device_without_templates_uploads_nothing() {
+    let cloud = MemoryTarget::default();
+    let (a, _b) = two_synced_devices(&cloud);
+    let v14 = include_str!("../../migrations/V14__sync_templates.sql");
+    let queue = &v14[v14.rfind("INSERT OR IGNORE INTO sync_outbox").unwrap()..];
+    assert_eq!(a.conn.execute(queue, []).unwrap(), 0);
+    assert_eq!(a.sync(&cloud).uploaded, None);
+}
+
+// ---- Cloud attachment cleanup: the gc_blobs step (#53) ----
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+fn gc(grace_ms: i64, every_ms: i64) -> SyncOptions {
+    SyncOptions { gc_blobs: Some(BlobGcRules { grace_ms, every_ms }), ..Default::default() }
+}
+
+fn attach(conn: &Connection, id: &str, bytes: &[u8]) -> String {
+    store::save_attachment(
+        conn,
+        &json!({ "id": id, "segmentId": "s1", "fileName": "f.bin", "mimeType": "application/octet-stream", "dataBase64": b64().encode(bytes) }),
+    )
+    .unwrap();
+    store::sha256_hex(bytes)
+}
+
+fn orphans(conn: &Connection) -> Vec<String> {
+    conn.prepare("SELECT sha256 FROM sync_blob_orphans ORDER BY sha256")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// Moves every orphan's "unreferenced since" back by `ms`, as if that long had passed.
+fn age_orphans(conn: &Connection, ms: i64) {
+    conn.execute("UPDATE sync_blob_orphans SET since = since - ?1", [ms]).unwrap();
+}
+
+fn blob_in_cloud(cloud: &dyn SyncTarget, sha: &str) -> bool {
+    cloud.get(&blob_path(sha)).unwrap().is_some()
+}
+
+// #53 AC2-AC4: an unreferenced blob is noted, kept through the grace
+// period, then deleted; a referenced one is never touched.
+#[test]
+fn an_unreferenced_blob_is_deleted_only_after_the_grace_period() {
+    let cloud = MemoryTarget::default();
+    let mut a = Device::new("a");
+    notebook(&a.conn);
+    let kept = attach(&a.conn, "keep", b"kept file");
+    let dropped = attach(&a.conn, "drop", b"dropped file");
+    a.connect(&cloud);
+    assert_eq!(a.sync(&cloud).blobs_uploaded, 2);
+
+    store::delete_attachment(&a.conn, "drop").unwrap();
+    let report = a.sync_with(&cloud, gc(30 * DAY, 0));
+    assert_eq!(report.blobs_deleted, 0, "still inside the grace period");
+    assert_eq!(orphans(&a.conn), std::slice::from_ref(&dropped));
+    assert!(blob_in_cloud(&cloud, &dropped));
+
+    age_orphans(&a.conn, 29 * DAY);
+    assert_eq!(a.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 0, "29 days: not yet");
+    age_orphans(&a.conn, DAY);
+    assert_eq!(a.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 1, "30 days: deleted");
+    assert!(!blob_in_cloud(&cloud, &dropped));
+    assert!(blob_in_cloud(&cloud, &kept), "a referenced blob is never deleted");
+    assert!(orphans(&a.conn).is_empty(), "its row goes with it");
+}
+
+// #53 AC1: the step runs at most every `every_ms`, and records when it ran.
+#[test]
+fn blob_cleanup_runs_at_most_once_per_interval() {
+    let cloud = MemoryTarget::default();
+    let mut a = Device::new("a");
+    notebook(&a.conn);
+    let sha = attach(&a.conn, "x", b"x");
+    a.connect(&cloud);
+    a.sync_with(&cloud, gc(0, DAY)); // first run: referenced, nothing to do
+    let gc_at = |d: &Device| d.conn.query_row("SELECT blobs_gc_at FROM sync_settings", [], |r| r.get::<_, Option<i64>>(0)).unwrap();
+    let first = gc_at(&a).expect("recorded");
+
+    store::delete_attachment(&a.conn, "x").unwrap();
+    assert_eq!(a.sync_with(&cloud, gc(0, DAY)).blobs_deleted, 0, "checked less than a day ago");
+    assert_eq!(gc_at(&a), Some(first));
+    assert!(orphans(&a.conn).is_empty(), "it didn't even look");
+
+    a.conn.execute("UPDATE sync_settings SET blobs_gc_at = blobs_gc_at - ?1", [DAY]).unwrap();
+    assert_eq!(a.sync_with(&cloud, gc(0, DAY)).blobs_deleted, 1, "a day later it runs");
+    assert!(!blob_in_cloud(&cloud, &sha));
+    assert!(gc_at(&a).unwrap() >= first);
+    assert_eq!(a.sync(&cloud).blobs_deleted, 0, "without rules (`None`) it never runs");
+}
+
+// #53 AC3: a blob referenced again leaves the list (its timer starts over),
+// and one that vanished from the cloud is forgotten.
+#[test]
+fn orphan_rows_follow_references_and_the_cloud() {
+    let cloud = MemoryTarget::default();
+    let mut a = Device::new("a");
+    notebook(&a.conn);
+    let photo = attach(&a.conn, "p", b"photo");
+    let other = attach(&a.conn, "o", b"other");
+    a.connect(&cloud);
+    a.sync(&cloud);
+    store::delete_attachment(&a.conn, "p").unwrap();
+    store::delete_attachment(&a.conn, "o").unwrap();
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    let mut both = vec![photo.clone(), other.clone()];
+    both.sort();
+    assert_eq!(orphans(&a.conn), both);
+
+    attach(&a.conn, "p2", b"photo"); // the same file attached again
+    cloud.delete(&blob_path(&other)).unwrap(); // and another device already removed this one
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    assert!(orphans(&a.conn).is_empty());
+    assert!(blob_in_cloud(&cloud, &photo));
+}
+
+// #53 AC2: a blob nobody ever referenced (orphaned before this feature) is
+// noted and removed like any other.
+#[test]
+fn a_blob_orphaned_before_cleanup_existed_is_removed() {
+    let cloud = MemoryTarget::default();
+    let mut a = Device::new("a");
+    notebook(&a.conn);
+    a.connect(&cloud);
+    a.sync(&cloud);
+    let stray = "0".repeat(64);
+    cloud.put(&blob_path(&stray), b"old").unwrap();
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    assert_eq!(orphans(&a.conn), std::slice::from_ref(&stray));
+    age_orphans(&a.conn, 30 * DAY);
+    assert_eq!(a.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 1);
+    assert!(!blob_in_cloud(&cloud, &stray));
+}
+
+/// Refuses every delete.
+struct NoDeletes<'a>(&'a MemoryTarget);
+
+impl SyncTarget for NoDeletes<'_> {
+    fn list(&self, prefix: &str) -> Result<Vec<RemoteFile>, String> {
+        self.0.list(prefix)
+    }
+    fn get(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0.get(path)
+    }
+    fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.0.put(path, bytes)
+    }
+    fn delete(&self, path: &str) -> Result<(), String> {
+        Err(format!("{path}: refused"))
+    }
+}
+
+// #53 AC4: a failed delete isn't a failed cycle; it's retried next run.
+#[test]
+fn a_failed_blob_delete_is_retried_on_the_next_run() {
+    let cloud = MemoryTarget::default();
+    let mut a = Device::new("a");
+    notebook(&a.conn);
+    let sha = attach(&a.conn, "x", b"x");
+    a.connect(&cloud);
+    a.sync(&cloud);
+    store::delete_attachment(&a.conn, "x").unwrap();
+
+    let report = a.sync_with(&NoDeletes(&cloud), gc(0, 0)); // sync_with unwraps: the cycle succeeded
+    assert_eq!(report.blobs_deleted, 0);
+    assert_eq!(orphans(&a.conn), std::slice::from_ref(&sha), "kept for the next run");
+    assert!(blob_in_cloud(&cloud, &sha));
+
+    assert_eq!(a.sync_with(&cloud, gc(0, 0)).blobs_deleted, 1);
+    assert!(!blob_in_cloud(&cloud, &sha));
+}
+
+// #53: references in page documents count, not only local rows: an
+// attachment whose row isn't on this device (e.g. not downloaded) still
+// protects its blob.
+#[test]
+fn a_reference_known_only_from_a_page_document_protects_the_blob() {
+    let cloud = MemoryTarget::default();
+    let mut a = Device::new("a");
+    notebook(&a.conn);
+    let sha = attach(&a.conn, "x", b"x");
+    a.connect(&cloud);
+    a.sync(&cloud);
+    // Drop the local row without recording a delete in the document.
+    a.conn.execute("DELETE FROM attachments", []).unwrap();
+    a.conn.execute("DELETE FROM sync_outbox", []).unwrap();
+    assert!(live_attachment_shas(&a.conn).unwrap().contains(&sha), "the page document still has it");
+    assert_eq!(a.sync_with(&cloud, gc(0, 0)).blobs_deleted, 0);
+    assert!(blob_in_cloud(&cloud, &sha));
+}
+
+// ---- Cloud attachment cleanup: across devices (#56) ----
+
+fn attachment_bytes(conn: &Connection, id: &str) -> Option<Vec<u8>> {
+    let a = store::get_attachment(conn, id).unwrap()?;
+    std::fs::read(a["path"].as_str().unwrap()).ok()
+}
+
+/// A and B in step, with `att1` (bytes `photo`) on A's segment s1.
+fn two_devices_with_an_attachment(cloud: &dyn SyncTarget, photo: &[u8]) -> (Device, Device, String) {
+    let (mut a, mut b) = (Device::new("a"), Device::new("b"));
+    notebook(&a.conn);
+    let sha = attach(&a.conn, "att1", photo);
+    a.connect(cloud);
+    b.connect(cloud);
+    settle(&[&a, &b], cloud);
+    assert_eq!(attachment_bytes(&b.conn, "att1").as_deref(), Some(photo));
+    (a, b, sha)
+}
+
+// #56 AC1: deleted on A; once B has pulled the delete, B's cleanup keeps the
+// blob through the grace period and removes it after.
+#[test]
+fn a_deleted_attachments_blob_goes_after_the_grace_period_not_before() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"photo");
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    a.sync(&cloud);
+    assert_eq!(b.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 0);
+    assert!(store::get_attachment(&b.conn, "att1").unwrap().is_none(), "B pulled the delete");
+    assert!(blob_in_cloud(&cloud, &sha), "inside the grace period");
+
+    age_orphans(&b.conn, 30 * DAY);
+    assert_eq!(b.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 1);
+    assert!(!blob_in_cloud(&cloud, &sha));
+    // A, which never ran the cleanup, is unaffected: nothing to re-upload.
+    assert_eq!(a.sync(&cloud).blobs_uploaded, 0);
+}
+
+// #56 AC2: two attachments with the same contents share one blob; deleting
+// one keeps it.
+#[test]
+fn a_blob_shared_by_two_attachments_stays_while_one_remains() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"same bytes");
+    attach(&a.conn, "att2", b"same bytes");
+    settle(&[&a, &b], &cloud);
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    settle(&[&a, &b], &cloud);
+    for d in [&a, &b] {
+        assert_eq!(d.sync_with(&cloud, gc(0, 0)).blobs_deleted, 0);
+        assert!(orphans(&d.conn).is_empty());
+    }
+    assert!(blob_in_cloud(&cloud, &sha));
+    assert_eq!(attachment_bytes(&b.conn, "att2").as_deref(), Some(&b"same bytes"[..]));
+}
+
+// #56 AC3: a local attachment not pushed yet protects its blob, even if the
+// documents say every attachment using it was deleted.
+#[test]
+fn an_unpushed_local_attachment_keeps_its_blob() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"photo");
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    settle(&[&a, &b], &cloud);
+    // B attaches the same file again; its cycle hasn't pushed it yet.
+    attach(&b.conn, "att9", b"photo");
+    let mut report = SyncReport::default();
+    gc_blobs(&b.conn, &cloud, &BlobGcRules { grace_ms: 0, every_ms: 0 }, &mut report).unwrap();
+    assert_eq!(report.blobs_deleted, 0);
+    assert!(blob_in_cloud(&cloud, &sha));
+    assert!(orphans(&b.conn).is_empty());
+}
+
+// #56 AC4: deleted on A while B edited it: the edit wins, the attachment
+// comes back, and the cleanup forgets the blob (its timer starts over).
+#[test]
+fn an_attachment_restored_within_the_grace_period_keeps_its_blob_and_resets_the_timer() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"photo");
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    assert_eq!(orphans(&a.conn), std::slice::from_ref(&sha), "A noted the blob");
+    age_orphans(&a.conn, 20 * DAY);
+
+    b.conn.execute("UPDATE attachments SET file_name = 'renamed.png' WHERE id = 'att1'", []).unwrap();
+    b.sync(&cloud);
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    assert!(store::get_attachment(&a.conn, "att1").unwrap().is_some(), "the edit beat the delete");
+    assert!(orphans(&a.conn).is_empty(), "referenced again: the 20 days are forgotten");
+    assert!(blob_in_cloud(&cloud, &sha));
+    settle(&[&a, &b], &cloud);
+    assert_eq!(attachment_bytes(&a.conn, "att1").as_deref(), Some(&b"photo"[..]), "A has the file again");
+}
+
+// #56 AC5: the blob was already deleted when a device that still has the
+// file brings the attachment back: it uploads the file again and the other
+// device downloads it.
+#[test]
+fn a_device_that_still_has_the_file_restores_a_deleted_blob() {
+    let cloud = MemoryTarget::default();
+    let (a, b, sha) = two_devices_with_an_attachment(&cloud, b"photo");
+    // B goes quiet with the attachment. A deletes it and, 30 days on, its blob.
+    store::delete_attachment(&a.conn, "att1").unwrap();
+    a.sync_with(&cloud, gc(30 * DAY, 0));
+    age_orphans(&a.conn, 30 * DAY);
+    assert_eq!(a.sync_with(&cloud, gc(30 * DAY, 0)).blobs_deleted, 1);
+    assert!(!blob_in_cloud(&cloud, &sha));
+
+    // B edited the attachment while offline; its edit beats A's delete.
+    b.conn.execute("UPDATE attachments SET file_name = 'kept.png' WHERE id = 'att1'", []).unwrap();
+    let report = b.sync(&cloud);
+    assert_eq!(report.blobs_uploaded, 1, "B still had the file and put it back");
+    assert!(blob_in_cloud(&cloud, &sha));
+    settle(&[&a, &b], &cloud);
+    assert_eq!(attachment_bytes(&a.conn, "att1").as_deref(), Some(&b"photo"[..]));
+    assert_eq!(dump(&a.conn), dump(&b.conn));
 }

@@ -1,6 +1,6 @@
 [package]
 name = "src-tauri"
-version = "0.2.0"
+version = "1.0.0"
 description = "FlowNote desktop shell (Windows/macOS)"
 authors = ["Sandeep Biswas"]
 edition = "2021"

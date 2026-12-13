@@ -647,7 +647,7 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
 <figure class="small"><img src="screenshots/36-template-picker.png" alt=""><figcaption>Templates in the table picker</figcaption></figure>
 <p class="how"><span class="label">How to manage templates.</span> On the <strong>Insert</strong> tab, click <strong>Templates…</strong> to preview, rename or delete your templates. Tables already in your notes are not affected.</p>
 <figure class="small"><img src="screenshots/37-template-manager.png" alt=""><figcaption>The Table templates window</figcaption></figure>
-<div class="note"><p>Templates are kept on this computer. They aren't synced to your other devices yet.</p></div>
+<div class="note"><p>With <strong>Backup &amp; Sync</strong> on, your templates are on all your devices: saving, renaming or deleting one on one computer does the same on the others. Template names ignore capitals, so <em>Budget</em> and <em>budget</em> saved on two computers become one template.</p></div>
 </div>
 
 <div class="feature">
@@ -820,6 +820,8 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
 <ul>
   <li><strong>Your own storage.</strong> OneDrive (kept in <em>Apps/FlowNote</em>), Google Drive (a <em>FlowNote</em> folder), or any folder on your computer, which works with Dropbox, Syncthing, a USB drive or a network share.</li>
   <li><strong>Safety copies.</strong> FlowNote saves a copy of your notes before it applies changes from other devices.</li>
+  <li><strong>What syncs.</strong> Folders, pages, everything on them (text, tables, drawings, attachments, page colour and mode), your personal dictionary, and your table templates.</li>
+  <li><strong>Tidy storage.</strong> When you delete an attachment, its file stays in your sync storage for 30 days, so it can still come back (for example if another computer was editing it). After that FlowNote removes it from the cloud. Files still used anywhere in your notes are never removed.</li>
 </ul>
 <p class="how"><span class="label">How to set it up.</span></p>
 <ol class="steps">
@@ -832,6 +834,7 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
 </ol>
 <figure class="small"><img src="screenshots/29-sync-settings.png" alt=""><figcaption>Sync settings</figcaption></figure>
 <div class="warn"><p>Keep your passphrase somewhere safe. Without it, nobody (including you) can read the synced copy. Your notes on this computer are unaffected.</p></div>
+<div class="note"><p><strong>Use the same FlowNote version everywhere.</strong> Table templates sync only between devices that all have this version or later. An older FlowNote that receives them shows <em>Sync error</em> and stops syncing until you update it. Nothing is lost: it catches up, templates included, once it's updated.</p></div>
 </div>
 
 <div class="feature">
@@ -892,7 +895,8 @@ Start FlowNote now? [Y/n] <span class="u">y</span></pre></li>
     <tr><td>"File name must start with a letter"</td><td>Page names can start with any letter, lowercase or capital, but not with a number or a symbol. Put a word first, e.g. <em>Draft 2</em> instead of <em>2nd draft</em>.</td></tr>
     <tr><td>I deleted a segment by mistake</td><td>Click <strong>Undo</strong> in the message at the bottom of the window, or press <kbd>Ctrl</kbd>+<kbd>Z</kbd>, before it disappears (a few seconds).</td></tr>
     <tr><td>The table buttons on the Insert tab are greyed out</td><td>They act on the table the cursor is in. Click inside a table cell first.</td></tr>
-    <tr><td>My table template isn't on my other computer</td><td>Templates aren't synced yet. Save the template again on the other computer.</td></tr>
+    <tr><td>My table template isn't on my other computer</td><td>Templates travel with <strong>Backup &amp; Sync</strong>. Check that sync is on and says <em>Synced</em> on both computers (click <strong>Sync now</strong> in <strong>View → Sync…</strong> to sync straight away), and that both have the same FlowNote version.</td></tr>
+    <tr><td>Sync error saying a sync document "was made by a newer FlowNote", or naming an "unknown sync document"</td><td>Another of your devices has a newer FlowNote. Update FlowNote on this computer; sync then carries on where it stopped, and nothing is lost.</td></tr>
     <tr><td>The Spreadsheet plugin doesn't appear in the "/" menu on Windows</td><td>A known issue in this version: plugins don't load yet in the Windows app. It works on Linux. A fix is planned.</td></tr>
     <tr><td>On Linux the window has black corners, or its edges can't be dragged to resize it</td><td>Your desktop isn't drawing see-through windows. Start FlowNote with square corners from a terminal: <code>flownote --square-window</code> (or set <code>FLOWNOTE_SQUARE_WINDOW=1</code>).</td></tr>
     <tr><td>Sync says it needs attention</td><td>Open <strong>View → Sync…</strong> to see what's wrong. Often you just need to sign in again.</td></tr>

@@ -27,7 +27,12 @@
 //!    an id derived from their content, so two devices create the same copy,
 //!    not two.
 //! 4. The documents are written back to the rows: notebook first (folders
-//!    and pages must exist before their segments), then pages.
+//!    and pages must exist before their segments), then pages, then table
+//!    templates.
+//!
+//! Table templates (#58) follow the same rules with one difference: two
+//! concurrent edits to one template don't make a conflict copy — the last
+//! writer wins (Automerge's own choice, the same on every device).
 
 use automerge::transaction::{CommitOptions, Transactable};
 use automerge::{AutoCommit, ChangeHash, ObjId, ObjType, ReadDoc, ScalarValue, Value as AmValue};
@@ -35,7 +40,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::crdt::{self, Collection, Fields, NOTEBOOK_DOC, PAGE_DOC_PREFIX};
+use crate::crdt::{self, Collection, Fields, NOTEBOOK_DOC, PAGE_DOC_PREFIX, TEMPLATES_DOC};
 use crate::store::{self, in_transaction, now_ms};
 
 /// Field order per collection — the same order `crdt`'s row readers use, so
@@ -44,6 +49,7 @@ const FOLDER_FIELDS: &[&str] = &["name", "parentId", "icon"];
 const PAGE_FIELDS: &[&str] = &["folderId", "title", "mode", "background"];
 const SEGMENT_FIELDS: &[&str] = &["x", "y", "w", "h", "zIndex", "borderColor", "fillColor", "content"];
 const ATTACHMENT_FIELDS: &[&str] = &["segmentId", "fileName", "mimeType", "size", "sha256"];
+const TEMPLATE_FIELDS: &[&str] = &["name", "tableJson", "includesContents"];
 
 /// Start of `apply_bundle`'s error when a bundle builds on changes this
 /// device doesn't have yet (they're in another device's log).
@@ -85,8 +91,14 @@ pub fn apply_bundle(conn: &Connection, bundle: &[(String, Vec<u8>)]) -> Result<A
 
         let mut merged: BTreeMap<String, Merged> = BTreeMap::new();
         for (doc_id, bytes) in bundle {
-            if doc_id != NOTEBOOK_DOC && !doc_id.starts_with(PAGE_DOC_PREFIX) {
-                return Err(format!("unknown sync document `{doc_id}`"));
+            // A document this version doesn't know was made by a newer
+            // FlowNote. Refuse the bundle rather than skip the document:
+            // skipping would mark the file applied and lose its content for
+            // good, while refusing retries it once this device is updated.
+            if doc_id != NOTEBOOK_DOC && doc_id != TEMPLATES_DOC && !doc_id.starts_with(PAGE_DOC_PREFIX) {
+                return Err(format!(
+                    "sync document `{doc_id}` was made by a newer FlowNote — update this device to keep syncing"
+                ));
             }
             let mut doc = match crdt::load_doc(conn, doc_id)? {
                 Some(doc) => doc,
@@ -144,6 +156,10 @@ pub fn apply_bundle(conn: &Connection, bundle: &[(String, Vec<u8>)]) -> Result<A
             merged.insert(NOTEBOOK_DOC.to_string(), Merged { doc, local, remote: vec![] });
         }
         resolve_notebook(merged.get_mut(NOTEBOOK_DOC).unwrap(), &pages_with_live_segments, &mut outcome)?;
+        if let Some(m) = merged.get_mut(TEMPLATES_DOC) {
+            // An edit beats a delete; concurrent edits: last writer wins.
+            restore_edited(m, "tableTemplates", &mut outcome)?;
+        }
 
         for (doc_id, m) in merged.iter_mut() {
             m.doc.commit_with(CommitOptions::default().with_time(now_ms()));
@@ -166,6 +182,10 @@ pub fn apply_bundle(conn: &Connection, bundle: &[(String, Vec<u8>)]) -> Result<A
                 materialize_page(conn, &page_id, &doc)?;
             }
             written.push(doc_id);
+        }
+        if let Some(m) = merged.get(TEMPLATES_DOC) {
+            materialize_templates(conn, &m.doc)?;
+            written.push(TEMPLATES_DOC.to_string());
         }
         // The rows were just written from these documents, so the triggers'
         // queue entries for them have nothing left to record.
@@ -524,6 +544,36 @@ fn materialize_notebook(conn: &Connection, doc: &AutoCommit) -> Result<Vec<Strin
     Ok(new_pages)
 }
 
+/// Writes the templates document's table templates to the rows: live
+/// records are inserted or updated (a case-only rename updates the name, as
+/// the key ignores case), dead ones deleted if this device still has them.
+fn materialize_templates(conn: &Connection, doc: &AutoCommit) -> Result<(), String> {
+    let rows = crdt::templates_state(conn)?;
+    let (templates, dead) = doc_collection(doc, "tableTemplates", TEMPLATE_FIELDS)?;
+    for (key, fields) in &templates {
+        if rows.get(key) == Some(fields) {
+            continue;
+        }
+        let (Some(name), Some(table_json)) = (text(fields, "name"), text(fields, "tableJson")) else {
+            return Err(format!("sync: table template `{key}` has no name or table"));
+        };
+        let includes = fields.iter().any(|(k, v)| *k == "includesContents" && v.to_i64().unwrap_or(0) != 0);
+        conn.execute(
+            "INSERT INTO table_templates (name, table_json, includes_contents) VALUES (?1, ?2, ?3)
+             ON CONFLICT(name) DO UPDATE SET
+               name = excluded.name, table_json = excluded.table_json,
+               includes_contents = excluded.includes_contents, updated_at = unixepoch()",
+            rusqlite::params![name, table_json, includes as i64],
+        )
+        .map_err(crdt::err)?;
+    }
+    for key in dead.iter().filter(|key| rows.contains_key(*key) && !templates.contains_key(*key)) {
+        // The key is the lower-cased name; the column compares ignoring case.
+        conn.execute("DELETE FROM table_templates WHERE name = ?1", [key]).map_err(crdt::err)?;
+    }
+    Ok(())
+}
+
 /// Writes a page document's segments, attachments and ink to the rows. A
 /// page with no row (deleted) has nothing to write.
 fn materialize_page(conn: &Connection, page_id: &str, doc: &AutoCommit) -> Result<(), String> {
@@ -658,6 +708,7 @@ pub(crate) mod tests {
             "segments": query("SELECT id, page_id, x, y, w, h, z_index, border_color, fill_color, content FROM segments ORDER BY id"),
             "attachments": query("SELECT id, segment_id, file_name, mime_type, size, sha256 FROM attachments ORDER BY id"),
             "dictionary": query("SELECT word FROM dictionary_words ORDER BY word"),
+            "templates": query("SELECT name, table_json, includes_contents FROM table_templates ORDER BY name COLLATE NOCASE"),
         })
     }
 
@@ -710,6 +761,9 @@ pub(crate) mod tests {
         let (page, _) = crdt::page_state(&conn, "p1").unwrap();
         assert_eq!(keys(&row_collection(&page, "segments")), SEGMENT_FIELDS);
         assert_eq!(keys(&row_collection(&page, "attachments")), ATTACHMENT_FIELDS);
+        // #49 AC2
+        store::save_table_template(&conn, &json!({ "name": "T", "table": { "type": "table" } })).unwrap();
+        assert_eq!(keys(&crdt::templates_state(&conn).unwrap()), TEMPLATE_FIELDS);
     }
 
     #[test]
@@ -936,5 +990,126 @@ pub(crate) mod tests {
         // Later the notebook arrives and the page appears with its text.
         send(&a, &b);
         assert_eq!(texts_on_page(&b, "p1"), ["keep me"]);
+    }
+
+    // ---- #49: table templates ----
+
+    fn table(cols: i64) -> Value {
+        json!({ "type": "table", "attrs": { "cols": cols } })
+    }
+
+    fn save_template(conn: &Connection, name: &str, cols: i64, includes_contents: bool) {
+        store::save_table_template(conn, &json!({ "name": name, "table": table(cols), "includesContents": includes_contents })).unwrap();
+    }
+
+    /// name → (columns, includesContents), as listed on this device.
+    fn template_list(conn: &Connection) -> Vec<(String, i64, bool)> {
+        store::list_table_templates(conn)
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["name"].as_str().unwrap().to_string(),
+                    t["table"]["attrs"]["cols"].as_i64().unwrap(),
+                    t["includesContents"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    // #49 AC1, AC4: a new template, an edit, a rename and a delete all reach
+    // the other device, and the outbox entry the write-back queued is cleared.
+    #[test]
+    fn table_templates_reach_the_other_device() {
+        let (a, b) = pair();
+        save_template(&a, "Budget", 3, true);
+        let outcome = send(&a, &b);
+        assert_eq!(outcome.changed_docs, ["templates"]);
+        assert_eq!(template_list(&b), [("Budget".to_string(), 3, true)]);
+        let outbox: i64 = b.query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0)).unwrap();
+        assert_eq!(outbox, 0, "the write-back's own trigger entry is cleared");
+
+        save_template(&b, "Budget", 4, false);
+        send(&b, &a);
+        assert_eq!(template_list(&a), [("Budget".to_string(), 4, false)]);
+
+        store::rename_table_template(&a, "Budget", "Costs").unwrap();
+        send(&a, &b);
+        assert_eq!(template_list(&b), [("Costs".to_string(), 4, false)]);
+
+        store::delete_table_template(&b, "Costs").unwrap();
+        send(&b, &a);
+        assert!(template_list(&a).is_empty());
+        assert_eq!(dump(&a), dump(&b));
+    }
+
+    // #49 AC4: a case-only rename updates the name rather than adding a template.
+    #[test]
+    fn a_case_only_rename_reaches_the_other_device() {
+        let (a, b) = pair();
+        save_template(&a, "budget", 2, false);
+        sync(&a, &b);
+        store::rename_table_template(&a, "budget", "Budget").unwrap();
+        send(&a, &b);
+        assert_eq!(template_list(&b), [("Budget".to_string(), 2, false)]);
+    }
+
+    // #49 AC3: deleted on one device while edited on the other: the edit wins.
+    #[test]
+    fn a_template_edited_while_deleted_elsewhere_comes_back_with_the_edit() {
+        let (a, b) = pair();
+        save_template(&a, "Budget", 3, false);
+        sync(&a, &b);
+        store::delete_table_template(&a, "Budget").unwrap();
+        save_template(&b, "Budget", 5, false);
+        let outcome = send(&b, &a);
+        assert!(outcome.restored.contains(&"tableTemplates/budget".to_string()), "{outcome:?}");
+        send(&a, &b);
+        for conn in [&a, &b] {
+            assert_eq!(template_list(conn), [("Budget".to_string(), 5, false)]);
+        }
+        assert_eq!(dump(&a), dump(&b));
+    }
+
+    // #49 AC3: concurrent edits to one template: last writer wins, no copy.
+    #[test]
+    fn concurrent_template_edits_converge_without_a_copy() {
+        let (a, b) = pair();
+        save_template(&a, "Budget", 3, false);
+        sync(&a, &b);
+        save_template(&a, "Budget", 6, false);
+        save_template(&b, "Budget", 7, false);
+        let outcome = send(&a, &b);
+        assert!(outcome.conflict_copies.is_empty());
+        send(&b, &a);
+        assert_eq!(dump(&a), dump(&b));
+        let list = template_list(&a);
+        assert_eq!(list.len(), 1);
+        assert!([6, 7].contains(&list[0].1));
+    }
+
+    // #48/#49: "Budget" on one device and "budget" on another become one template.
+    #[test]
+    fn templates_saved_independently_with_different_case_become_one() {
+        let (a, b) = pair();
+        save_template(&a, "Budget", 3, false);
+        save_template(&b, "budget", 4, false);
+        sync(&a, &b);
+        send(&a, &b);
+        assert_eq!(dump(&a), dump(&b));
+        assert_eq!(template_list(&a).len(), 1);
+    }
+
+    // #49 AC1: a document this version doesn't know is refused, not skipped.
+    #[test]
+    fn an_unknown_document_is_refused_with_an_update_message() {
+        let conn = device();
+        let mut future = automerge::AutoCommit::new();
+        future.put(automerge::ROOT, "x", 1).unwrap();
+        let err = apply_bundle(&conn, &[("reminders".to_string(), future.save())]).unwrap_err();
+        assert!(err.contains("made by a newer FlowNote"), "{err}");
+        assert!(err.contains("update this device"), "{err}");
+        let docs: i64 = conn.query_row("SELECT COUNT(*) FROM crdt_docs", [], |r| r.get(0)).unwrap();
+        assert_eq!(docs, 0, "nothing was applied");
     }
 }

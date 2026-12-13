@@ -63,6 +63,10 @@ pub struct GraphState {
     pub files: BTreeMap<String, Vec<u8>>,
     sessions: HashMap<String, (String, Vec<u8>)>,
     pub session_chunks: usize,
+    /// The status of every DELETE answered, in order.
+    pub delete_statuses: Vec<u16>,
+    /// Answer DELETEs with 403 (the account may not delete).
+    pub refuse_deletes: bool,
 }
 
 /// A fake Graph API at `<base>/v1.0`; returns `(base, api, state)`.
@@ -161,10 +165,16 @@ fn graph_handle(st: &mut GraphState, req: &Req, base: &str) -> Resp {
             Resp::json(200, json!({ "uploadUrl": format!("{base}/upload/{id}") }))
         }
         ("DELETE", "") => {
+            if st.refuse_deletes {
+                st.delete_statuses.push(403);
+                return Resp::json(403, json!({ "error": { "code": "accessDenied", "message": "Access denied" } }));
+            }
             let prefix = format!("{item}/");
             let before = st.files.len();
             st.files.retain(|k, _| k != &item && !k.starts_with(&prefix));
-            if st.files.len() == before { Resp::status(404) } else { Resp::status(204) }
+            let status = if st.files.len() == before { 404 } else { 204 };
+            st.delete_statuses.push(status);
+            Resp::status(status)
         }
         _ => Resp::status(405),
     }
@@ -187,6 +197,13 @@ pub struct DriveState {
     pub files: BTreeMap<String, DriveFile>,
     uploads: HashMap<String, (Option<String>, Value)>,
     counter: u64,
+    /// The status of every DELETE answered, in order.
+    pub delete_statuses: Vec<u16>,
+    /// Another device deletes the file just before this DELETE arrives
+    /// (after this device listed it).
+    pub deleted_elsewhere_first: bool,
+    /// Answer DELETEs with 403 (the account may not delete).
+    pub refuse_deletes: bool,
 }
 
 impl DriveState {
@@ -308,7 +325,15 @@ fn drive_handle(st: &mut DriveState, req: &Req, base: &str) -> Resp {
                     Some(f) => Resp::bytes(f.data.clone()),
                     None => Resp::status(404),
                 },
-                "DELETE" => match st.files.remove(fid) {
+                "DELETE" if st.refuse_deletes => {
+                    st.delete_statuses.push(403);
+                    Resp::json(403, json!({ "error": { "code": 403, "message": "The user does not have sufficient permissions for this file." } }))
+                }
+                "DELETE" => {
+                    if st.deleted_elsewhere_first {
+                        st.files.remove(fid);
+                    }
+                    match st.files.remove(fid) {
                     Some(_) => {
                         // Deleting a folder deletes what's in it.
                         let mut gone = vec![fid.to_string()];
@@ -319,10 +344,15 @@ fn drive_handle(st: &mut DriveState, req: &Req, base: &str) -> Resp {
                                 gone.push(k);
                             }
                         }
+                        st.delete_statuses.push(204);
                         Resp::status(204)
                     }
-                    None => Resp::status(404),
-                },
+                    None => {
+                        st.delete_statuses.push(404);
+                        Resp::status(404)
+                    }
+                    }
+                }
                 _ => Resp::status(405),
             }
         }
