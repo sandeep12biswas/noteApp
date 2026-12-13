@@ -39,7 +39,7 @@ use super::gdrive::{self, GoogleDriveTarget};
 use super::http::{Http, Retry};
 use super::oauth::{self, Provider, TokenSource, Tokens, SIGN_IN_AGAIN};
 use super::onedrive::{self, OneDriveTarget};
-use super::{connect_vault, stored_vault_key, sync_once, CompactRules, ConnectError, LocalFolderTarget, MassDelete, SyncOptions, SyncTarget};
+use super::{connect_vault, stored_vault_key, sync_once, BlobGcRules, CompactRules, ConnectError, LocalFolderTarget, MassDelete, SyncOptions, SyncTarget};
 use std::sync::atomic::{AtomicBool, Ordering};
 use crate::crypto::KdfParams;
 use crate::crdt;
@@ -181,11 +181,19 @@ pub struct Config {
     pub kdf: KdfParams,
     pub cloud: Cloud,
     pub compact: CompactRules,
+    /// Deleting attachment files nothing refers to any more (#59).
+    pub gc_blobs: BlobGcRules,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { timing: Timing::default(), kdf: KdfParams::default(), cloud: Cloud::from_env(), compact: CompactRules::default() }
+        Config {
+            timing: Timing::default(),
+            kdf: KdfParams::default(),
+            cloud: Cloud::from_env(),
+            compact: CompactRules::default(),
+            gc_blobs: BlobGcRules::default(),
+        }
     }
 }
 
@@ -218,6 +226,7 @@ struct Shared {
     kdf: KdfParams,
     cloud: Cloud,
     compact: CompactRules,
+    gc_blobs: BlobGcRules,
     runtime: Mutex<Runtime>,
     wake: Condvar,
     /// Held for a whole cycle and while (dis)connecting, so settings never
@@ -293,7 +302,7 @@ impl SyncService {
     /// [`start`](Self::start) with other timings, key-derivation cost or
     /// cloud endpoints (tests).
     pub fn start_with(pool: Pool<SqliteConnectionManager>, emit: Emit, config: Config) -> Result<SyncService, String> {
-        let Config { timing, kdf, cloud, compact } = config;
+        let Config { timing, kdf, cloud, compact, gc_blobs } = config;
         {
             let conn = pool.get().map_err(err)?;
             let settings = read_settings(&conn)?;
@@ -308,6 +317,7 @@ impl SyncService {
             kdf,
             cloud,
             compact,
+            gc_blobs,
             // Sync, and announce this device, on start.
             runtime: Mutex::new(Runtime { requested: true, announce_requested: true, ..Runtime::default() }),
             wake: Condvar::new(),
@@ -743,7 +753,13 @@ impl Shared {
                 return Err(e);
             }
         };
-        let options = SyncOptions { allow_mass_delete, device_name: settings.device_name, announce, compact: Some(self.compact.clone()), gc_blobs: None };
+        let options = SyncOptions {
+            allow_mass_delete,
+            device_name: settings.device_name,
+            announce,
+            compact: Some(self.compact.clone()),
+            gc_blobs: Some(self.gc_blobs.clone()),
+        };
         let result = sync_once(&conn, target.as_ref(), &key, &options).map(Some);
         if let Err(e) = &result
             && e.contains(SIGN_IN_AGAIN)

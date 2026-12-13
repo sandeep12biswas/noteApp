@@ -34,11 +34,11 @@ impl App {
     }
 
     fn with_timing(name: &str, timing: Timing) -> App {
-        Self::with_config(name, Config { timing, kdf: FAST_KDF, cloud: Cloud::from_env(), compact: CompactRules::default() })
+        Self::with_config(name, Config { timing, kdf: FAST_KDF, cloud: Cloud::from_env(), ..Config::default() })
     }
 
     fn with_cloud(name: &str, cloud: Cloud) -> App {
-        Self::with_config(name, Config { timing: fast(), kdf: FAST_KDF, cloud, compact: CompactRules::default() })
+        Self::with_config(name, Config { timing: fast(), kdf: FAST_KDF, cloud, ..Config::default() })
     }
 
     fn with_config(name: &str, config: Config) -> App {
@@ -211,6 +211,40 @@ fn a_template_from_another_device_is_announced_as_templates_changed() {
     assert_eq!(event["pageIds"], json!([]), "{event}");
     let names: Vec<Value> = store::list_table_templates(&b.conn()).unwrap().iter().map(|t| t["name"].clone()).collect();
     assert_eq!(names, [json!("Groceries")]);
+}
+
+// #54 AC1: the app's default rules are the agreed 30 days, checked daily.
+#[test]
+fn the_service_cleans_up_attachment_files_by_default_after_30_days() {
+    let rules = Config::default().gc_blobs;
+    assert_eq!(rules.grace_ms, 30 * 24 * 60 * 60 * 1000);
+    assert_eq!(rules.every_ms, 24 * 60 * 60 * 1000);
+}
+
+// #54 AC2: the background service runs the cleanup on its cycles: a removed
+// attachment's file leaves the (folder) cloud without anyone calling it.
+#[test]
+fn the_background_service_deletes_a_removed_attachments_file() {
+    use base64::Engine as _;
+    let cloud = temp_dir("cloud-gc");
+    let config = Config { timing: fast(), kdf: FAST_KDF, gc_blobs: BlobGcRules { grace_ms: 0, every_ms: 0 }, ..Config::default() };
+    let a = App::with_config("gc-a", config);
+    write_note(&a.conn(), "p1", "s1", "hello");
+    let bytes = b"a photo".to_vec();
+    store::save_attachment(
+        &a.conn(),
+        &json!({ "id": "att1", "segmentId": "s1", "fileName": "photo.png", "mimeType": "image/png",
+                 "dataBase64": base64::engine::general_purpose::STANDARD.encode(&bytes) }),
+    )
+    .unwrap();
+    let blob = cloud.join("blobs").join(format!("{}.enc", store::sha256_hex(&bytes)));
+    a.join(&cloud);
+    a.wait_for("the blob upload", |_| blob.exists());
+
+    store::delete_attachment(&a.conn(), "att1").unwrap(); // queues the page; the worker syncs by itself
+    a.wait_for("the blob to be deleted from the cloud", |_| !blob.exists());
+    let orphans: i64 = a.conn().query_row("SELECT COUNT(*) FROM sync_blob_orphans", [], |r| r.get(0)).unwrap();
+    assert_eq!(orphans, 0);
 }
 
 #[test]
