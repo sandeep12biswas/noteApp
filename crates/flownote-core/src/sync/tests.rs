@@ -467,9 +467,17 @@ fn joining_a_new_vault_uploads_everything_including_other_devices_notes() {
     settle(&[&a, &b], &old_cloud);
     assert_eq!(texts(&a.conn, "p2"), ["written on b"]);
 
+    // Cleanup bookkeeping about the old cloud's blobs (#52) mustn't carry over.
+    a.conn.execute("INSERT INTO sync_blob_orphans (sha256, since) VALUES ('old-blob', 1)", []).unwrap();
+    a.conn.execute("UPDATE sync_settings SET blobs_gc_at = 1 WHERE id = 1", []).unwrap();
+
     // A moves to a new, empty cloud; C joins it there. B never does.
     let new_cloud = MemoryTarget::default();
     a.connect(&new_cloud);
+    let orphans: i64 = a.conn.query_row("SELECT COUNT(*) FROM sync_blob_orphans", [], |r| r.get(0)).unwrap();
+    assert_eq!(orphans, 0, "#52 AC3: the old vault's orphans are forgotten");
+    let gc_at: Option<i64> = a.conn.query_row("SELECT blobs_gc_at FROM sync_settings", [], |r| r.get(0)).unwrap();
+    assert_eq!(gc_at, None);
     let seq: i64 = a.conn.query_row("SELECT upload_seq FROM sync_settings", [], |r| r.get(0)).unwrap();
     assert_eq!(seq, 0, "new vault: numbering starts again");
     let peers: i64 = a.conn.query_row("SELECT COUNT(*) FROM sync_peers", [], |r| r.get(0)).unwrap();

@@ -198,9 +198,11 @@ pub fn connect_vault(conn: &Connection, target: &dyn SyncTarget, passphrase: &st
 /// vault, which its own log must now carry. Local notes are untouched.
 fn reset_for_new_vault(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
-        "UPDATE sync_settings SET upload_seq = 0, last_sync_at = NULL, snapshot_seq = 0, compacted_at = NULL WHERE id = 1;
+        "UPDATE sync_settings SET upload_seq = 0, last_sync_at = NULL, snapshot_seq = 0, compacted_at = NULL,
+           blobs_gc_at = NULL WHERE id = 1;
          DELETE FROM sync_peers;
          DELETE FROM sync_quarantine;
+         DELETE FROM sync_blob_orphans;
          UPDATE crdt_docs SET synced_heads = '[]';",
     )
     .map_err(err)?;
