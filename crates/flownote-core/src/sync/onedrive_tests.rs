@@ -47,3 +47,27 @@ fn names_the_signed_in_account() {
     let (t, _) = target();
     assert_eq!(t.account().unwrap(), "test@example.com");
 }
+
+// #55: two devices may delete the same blob; whichever is second gets a 404
+// from Graph, which counts as done.
+#[test]
+fn deleting_a_file_that_is_already_gone_succeeds() {
+    let (t, state) = target();
+    t.put("blobs/abc.enc", b"x").unwrap();
+    t.delete("blobs/abc.enc").unwrap();
+    t.delete("blobs/abc.enc").unwrap(); // the other device got there first
+    t.delete("blobs/never-there.enc").unwrap();
+    assert_eq!(state.lock().unwrap().delete_statuses, [204, 404, 404]);
+    assert_eq!(t.get("blobs/abc.enc").unwrap(), None);
+}
+
+// #55: only "not found" is forgiven; a refused delete is still an error.
+#[test]
+fn a_refused_delete_is_an_error() {
+    let (t, state) = target();
+    t.put("blobs/abc.enc", b"x").unwrap();
+    state.lock().unwrap().refuse_deletes = true;
+    let err = t.delete("blobs/abc.enc").unwrap_err();
+    assert!(err.contains("OneDrive"), "{err}");
+    assert!(state.lock().unwrap().files.contains_key("blobs/abc.enc"));
+}
